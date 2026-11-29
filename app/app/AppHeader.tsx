@@ -10,7 +10,7 @@ const navItems = [
 
 export type NavKey = (typeof navItems)[number]["key"];
 
-export default function AppHeader({ active }: { active: NavKey }) {
+export default function AppHeader({ active, labName }: { active: NavKey; labName: string | null }) {
   return (
     <header
       style={{
@@ -24,9 +24,16 @@ export default function AppHeader({ active }: { active: NavKey }) {
       }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: 24, flexWrap: "wrap" }}>
-        <Link href="/app" style={{ fontSize: 17, color: ink, letterSpacing: "0.01em", textDecoration: "none" }}>
-          open<span style={{ color: sage }}>•</span>desk
-        </Link>
+        <div style={{ display: "flex", alignItems: "baseline", gap: 16 }}>
+          <Link href="/app" style={{ fontSize: 17, color: ink, letterSpacing: "0.01em", textDecoration: "none" }}>
+            open<span style={{ color: sage }}>•</span>desk
+          </Link>
+          {labName && (
+            <span style={{ fontSize: 13, color: stone, borderLeft: `1px solid ${line}`, paddingLeft: 16 }}>
+              {labName}
+            </span>
+          )}
+        </div>
         <nav style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
           {navItems.map((item) => (
             <Link
