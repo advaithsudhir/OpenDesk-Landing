@@ -8,7 +8,7 @@ import styles from "../auth.module.css";
 import { paper, ink, stone, sage, line, fraunces } from "../theme";
 
 export const metadata: Metadata = {
-  title: "Log in — Opendesk",
+  title: "Log in — OpenDesk",
   robots: { index: false, follow: false },
 };
 
@@ -71,7 +71,7 @@ export default async function LoginPage() {
               Log in
             </h1>
             <p style={{ fontSize: 14, lineHeight: 1.55, color: stone, marginBottom: 28 }}>
-              Sign in to your clinic&apos;s Opendesk dashboard.
+              Sign in to your lab&apos;s OpenDesk account.
             </p>
 
             <LoginForm />

@@ -3,25 +3,14 @@ import LogoutButton from "./LogoutButton";
 import { ink, sage, sageDeep, stone, line } from "../theme";
 
 const navItems = [
-  { href: "/app", label: "Dashboard", key: "dashboard" },
-  { href: "/app/products", label: "Products", key: "products" },
-  { href: "/app/stock", label: "Stock", key: "stock" },
-  { href: "/app/consumables", label: "Consumables", key: "consumables" },
-  { href: "/app/reorder", label: "Reorder", key: "reorder" },
-  { href: "/app/procedures", label: "Procedures", key: "procedures" },
-  { href: "/app/margin", label: "Treatment margin", key: "margin" },
-  { href: "/app/log-treatment", label: "Log a visit", key: "logTreatment" },
-  { href: "/app/treatment-log", label: "Treatment log", key: "treatmentLog" },
-  { href: "/app/staff", label: "Staff", key: "staff" },
+  { href: "/app", label: "Cases", key: "cases" },
+  { href: "/app/templates", label: "Templates", key: "templates" },
+  { href: "/app/settings", label: "Settings", key: "settings" },
 ] as const;
 
-export default function AppHeader({
-  clinicName,
-  active,
-}: {
-  clinicName: string;
-  active: (typeof navItems)[number]["key"];
-}) {
+export type NavKey = (typeof navItems)[number]["key"];
+
+export default function AppHeader({ active }: { active: NavKey }) {
   return (
     <header
       style={{
@@ -35,21 +24,9 @@ export default function AppHeader({
       }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: 24, flexWrap: "wrap" }}>
-        <div style={{ display: "flex", alignItems: "baseline", gap: 16 }}>
-          <Link href="/app" style={{ fontSize: 17, color: ink, letterSpacing: "0.01em", textDecoration: "none" }}>
-            open<span style={{ color: sage }}>•</span>desk
-          </Link>
-          <span
-            style={{
-              fontSize: 13,
-              color: stone,
-              borderLeft: `1px solid ${line}`,
-              paddingLeft: 16,
-            }}
-          >
-            {clinicName}
-          </span>
-        </div>
+        <Link href="/app" style={{ fontSize: 17, color: ink, letterSpacing: "0.01em", textDecoration: "none" }}>
+          open<span style={{ color: sage }}>•</span>desk
+        </Link>
         <nav style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
           {navItems.map((item) => (
             <Link

@@ -10,24 +10,24 @@ const geist = Geist({
 });
 
 const siteUrl = "https://getopendesk.com";
-const description =
-  "Opendesk is an AI enquiry assistant for Australian cosmetic clinics. It answers patient enquiries, checks real availability and books consultations after hours — so no enquiry goes cold overnight.";
+const title = "OpenDesk — Voice reporting for histopathology labs";
+const description = "OpenDesk — Voice reporting for histopathology labs";
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
-  title: "Opendesk — AI Enquiry Assistant for Australian Cosmetic Clinics",
+  title,
   description,
   openGraph: {
-    title: "Opendesk — AI Enquiry Assistant for Australian Cosmetic Clinics",
+    title,
     description,
     url: siteUrl,
-    siteName: "Opendesk",
+    siteName: "OpenDesk",
     locale: "en_AU",
     type: "website",
   },
   twitter: {
     card: "summary_large_image",
-    title: "Opendesk — AI Enquiry Assistant for Australian Cosmetic Clinics",
+    title,
     description,
   },
 };
