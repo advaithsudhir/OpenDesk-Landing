@@ -9,6 +9,8 @@ import type { SupabaseClient, User } from "@supabase/supabase-js";
 import { createAdminClient } from "../supabase/admin";
 import { createClient } from "../supabase/server";
 export { matchesPattern } from "./biopsy";
+import { labelIsAutomatic, specimenLabelFrom } from "./specimen";
+import { buildSttTerms } from "./sttTerms";
 import { PipelineError, SECTION_KEYS, type LabContext, type SectionKey, type UsageRecord } from "./types";
 
 export type Role = "doctor" | "staff" | "admin";
@@ -70,9 +72,32 @@ export async function loadLabContext(supabase: SupabaseClient, labId: string): P
   };
 }
 
-/** Words for speech-to-text to listen out for: template phrases first, then the glossary. */
+/**
+ * Words for speech-to-text to listen out for: "biopsy number", the lab's
+ * template phrases and glossary, then built-in anatomy words, within the
+ * provider's limits (see sttTerms.ts).
+ */
 export function sttTerms(lab: LabContext): string[] {
-  return [...lab.templates.flatMap((t) => t.trigger_phrases), ...lab.glossary];
+  return buildSttTerms(lab);
+}
+
+/**
+ * Keeps the case's specimen label in step with Nature of specimen, unless
+ * the doctor typed their own label. Uses the user's session. A failure is
+ * logged and otherwise ignored: the label is a convenience.
+ */
+export async function syncSpecimenLabel(
+  supabase: SupabaseClient,
+  caseId: string,
+  currentLabel: string | null,
+  oldNature: string,
+  newNature: string
+): Promise<void> {
+  if (oldNature === newNature || !labelIsAutomatic(currentLabel, oldNature)) return;
+  const label = specimenLabelFrom(newNature) || null;
+  if (label === (currentLabel ?? null)) return;
+  const { error } = await supabase.from("cases").update({ specimen_label: label }).eq("id", caseId);
+  if (error) console.error("specimen label update failed", { code: error.code });
 }
 
 /** Reads the uploaded audio into memory. It is never written anywhere. */

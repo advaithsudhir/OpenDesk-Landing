@@ -2,7 +2,7 @@
 
 Every time a doctor finishes a recording, the pipeline runs these steps in order:
 
-1. **Transcription** (speech-to-text, `STT_PROVIDER`): turns the audio into a raw transcript.
+1. **Transcription** (speech-to-text, `STT_PROVIDER`): turns the audio into a raw transcript. It is given words to listen for, in this order: "biopsy number" and "biopsy", the lab's template phrases, the lab's glossary, then a built-in list of common anatomy and specimen words (`lib/pipeline/sttTerms.ts`), cut to the provider's limit (Deepgram: 500 tokens in all; at most 100 terms).
 2. **Splitter**: reads the biopsy number, notices any section template the doctor used (and the values for its blanks), and cuts the rest of the raw transcript into the report sections it belongs to. Anything it can't place goes into `unassigned`. Then code fills the templates' blanks.
 3. **Cleaner**: turns each section's raw text into clean report text. **One call per recording** covers every section the recording touched.
 4. **Checker**: a second, separate AI call that compares each section's raw text with its cleaned text and reports anything added, removed or changed in meaning. **One call per recording** covers every section.
@@ -171,6 +171,10 @@ TRANSCRIPT:
 
 If `biopsy.spoken` is longer than 12 words, it goes to `unassigned` too: a biopsy number is never that long.
 
+**Biopsy number search.** If the Splitter's `biopsy.number` is null or doesn't match the lab's `biopsy_pattern`, `findBiopsyNumber` (in `reportChecks.ts`) searches the whole transcript for words that, once spoken forms are converted ("b 2716 slash 26", "B twenty-seven sixteen slash twenty-six" → "B2716/26"), match the pattern. A match is only a **suggestion**: the confirm screen shows it with "Please confirm — heard as: …", and the doctor must confirm or correct it before saving. Its words (and "biopsy" / "number" / similar right before them) are taken out of sections and "Not placed". Whenever a biopsy number was found (by the Splitter or the search), "Not placed" items that are only such lead words ("C number", "biopsy number") are dropped; they must include "biopsy", "number" or "num", so a lone "no" is never dropped.
+
+**No filler in "Not placed".** Items made only of filler words (with, and, the, a, of, um…) are dropped. Anything with a meaningful word stays.
+
 Then pass everything through `recoverUnplacedText(transcript, split, [biopsy.spoken, ...templates' spoken])` from `reportChecks.ts`. It works in two steps:
 - It compares the words of the transcript with every word the Splitter placed. Any word the Splitter lost is added to `unassigned` with reason `missed by splitter`. So is any `commands_removed` entry that is not a real command.
 - It lists any word the Splitter **added** that was not in the transcript (`inventedWords`, per section). Mark those sections **Needs review**.
@@ -213,15 +217,17 @@ FLAGS (only for doubts about the transcription itself):
 - Never flag medical content. Do not flag missing laterality, missing measurements, missing dimensions, missing information, unusual or unexpected findings, or anything you think the pathologist should have said. That is the pathologist's job, not yours.
 - Do NOT flag: "Excision biopsy of breast lump." for not saying left or right. Do NOT flag: "Specimen measures 4 × 3 cm." for giving only two dimensions. Do NOT flag: "Received a gall bladder." for missing a description.
 - DO flag: "lymphoplasmatic" as a possible mishearing of "lymphoplasmacytic".
+- Ordinal + number word before a body part: when a number word follows an ordinal where a body part should be and makes no sense ("third two", "second for"), it was probably misheard ("third two" for "third toe"). Keep the words exactly as heard ("third two" stays "third two", not "3rd 2" or "32"), never turn them into digits, and flag them as "possible mishearing".
 - If nothing is in doubt, return "flags": [].
 
 FORMATTING:
 - Numbers: write as digits, keeping each value exactly as said. "three centimetres" → "3 cm". "zero point three" → "0.3". Ordinals: "third toe" → "3rd toe".
 - Dimensions: use "×" between dimensions and the unit once at the end. "four by three by two centimetres" → "4 × 3 × 2 cm".
 - Decimals in a measurement with several dimensions follow NUMBER STYLE (given after these instructions):
-  - NUMBER STYLE "match decimals": if any dimension of the measurement has decimals, write every dimension of that measurement with the same number of decimals. "two point five by two centimetres" → "2.5 × 2.0 cm". "one point two five by one by zero point five" → "1.25 × 1.00 × 0.50 cm". If no dimension has decimals, add none: "four by three by two centimetres" → "4 × 3 × 2 cm". A single number is never changed: "three centimetres" → "3 cm".
+  - NUMBER STYLE "match decimals": only when at least one dimension of the measurement was dictated with a decimal, write every dimension of that measurement with the same number of decimals. "two point five by two centimetres" → "2.5 × 2.0 cm". "one point two five by one by zero point five" → "1.25 × 1.00 × 0.50 cm". If no dimension has a decimal, write them as dictated and add none: "seven by three centimetres" → "7 × 3 cm", "four by three by two centimetres" → "4 × 3 × 2 cm". A single number is never changed: "three centimetres" → "3 cm".
   - NUMBER STYLE "as dictated": write every number exactly as said. "two point five by two centimetres" → "2.5 × 2 cm".
 - Units: cm, mm, g, ml.
+- Compound colours are one word joined with a hyphen, never separated by a comma: "grey black" → "grey-black". Likewise grey-brown, grey-white, grey-tan, yellow-white, red-brown. "skin appears grey black and eroded" → "Skin appears grey-black and eroded."
 - Keep the pathologist's wording and sentence order. Do not rewrite into your own style.
 - Text in square brackets, such as [serosa], is an unfilled template blank. Keep it exactly as it is, brackets included.
 - diagnosis section: one diagnosis per line. If the lab style in EXAMPLES or TEMPLATES uses "- " before additional lines, follow it.
@@ -335,7 +341,7 @@ Report an issue for each of these:
 Ignore: spelling fixes of the same word, punctuation, capitalisation, removed filler words, spoken commands (including "pause recording" / "resume recording" and similar), and number formatting that keeps the same value ("two point five" vs "2.5"). Content the editor listed as MISPLACED is not OMITTED.
 
 NUMBER STYLE (given after these instructions) decides one more case:
-- "match decimals": the editor writes every dimension of a measurement with the same number of decimals. Zeros added this way are formatting, NOT a NUMBER change: "two point five by two centimetres" → "2.5 × 2.0 cm" is correct and must not be reported. A changed value still is: "2.5 × 3.0 cm" is a NUMBER issue.
+- "match decimals": when at least one dimension of a measurement was dictated with a decimal, the editor writes every dimension of it with the same number of decimals. Zeros added this way are formatting, NOT a NUMBER change: "two point five by two centimetres" → "2.5 × 2.0 cm" is correct and must not be reported. When no dimension was dictated with a decimal, the numbers stay as dictated: "seven by three centimetres" → "7 × 3 cm" is correct and must not be reported. A changed value is always a NUMBER issue: "2.5 × 3.0 cm" for "two point five by two".
 - "as dictated": numbers must be written as said. Report decimals that were not said ("two" written as "2.0") as NUMBER.
 
 When unsure whether something is a real difference, report it. A false alarm is far safer than a missed error.

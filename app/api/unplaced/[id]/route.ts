@@ -11,7 +11,15 @@ import { NextResponse } from "next/server";
 import * as z from "zod/v4";
 import { runPipeline } from "@/lib/pipeline/pipeline";
 import { publicSection, toSectionPayload } from "@/lib/pipeline/save";
-import { errorResponse, HttpError, loadLabContext, recordUsage, requireUser, roleIn } from "@/lib/pipeline/server";
+import {
+  errorResponse,
+  HttpError,
+  loadLabContext,
+  recordUsage,
+  requireUser,
+  roleIn,
+  syncSpecimenLabel,
+} from "@/lib/pipeline/server";
 import { PipelineError, SECTION_KEYS, type SectionKey, type UsageRecord } from "@/lib/pipeline/types";
 
 export const runtime = "nodejs";
@@ -38,12 +46,17 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
 
     const { data: item } = await supabase
       .from("unplaced_text")
-      .select("id, case_id, text, resolution, cases ( lab_id, biopsy_no, status )")
+      .select("id, case_id, text, resolution, cases ( lab_id, biopsy_no, status, specimen_label )")
       .eq("id", id)
       .maybeSingle();
     if (!item) throw new HttpError(404, "Not found.");
     if (item.resolution) throw new HttpError(409, "This text was already moved or dismissed.");
-    const theCase = item.cases as unknown as { lab_id: string; biopsy_no: string; status: string };
+    const theCase = item.cases as unknown as {
+      lab_id: string;
+      biopsy_no: string;
+      status: string;
+      specimen_label: string | null;
+    };
 
     if (parsed.data.action === "dismiss") {
       const { data, error } = await supabase
@@ -89,6 +102,9 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
       p_resolve_unplaced: id,
     });
     if (error) throw error;
+
+    const nature = result.sections.find((s) => s.section_key === "nature_of_specimen");
+    if (nature) await syncSpecimenLabel(supabase, caseId, theCase.specimen_label, section?.text ?? "", nature.text);
 
     return NextResponse.json({
       id,

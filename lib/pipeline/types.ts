@@ -71,7 +71,8 @@ export type SectionResult = {
 
 export type PipelineResult = {
   /** Biopsy number as the Splitter wrote it, or null. */
-  biopsy: { spoken: string | null; number: string | null };
+  /** suggested: found by searching the transcript, not by the Splitter; the doctor must confirm it. */
+  biopsy: { spoken: string | null; number: string | null; suggested: boolean };
   sections: SectionResult[];
   /** For the "Not placed" box. Never dropped. */
   unassigned: UnassignedItem[];

@@ -7,7 +7,7 @@
 
 import { NextResponse } from "next/server";
 import * as z from "zod/v4";
-import { errorResponse, HttpError, requireUser } from "@/lib/pipeline/server";
+import { errorResponse, HttpError, requireUser, syncSpecimenLabel } from "@/lib/pipeline/server";
 
 export const runtime = "nodejs";
 
@@ -22,12 +22,24 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
       throw new HttpError(400, "Send text and/or reviewed: true.");
     }
 
+    // Before the edit: needed to keep the specimen label in step.
+    const { data: before } = await supabase
+      .from("case_sections")
+      .select("section_key, text, case_id, cases ( specimen_label )")
+      .eq("id", id)
+      .maybeSingle();
+
     const { error } = await supabase.rpc("edit_section", {
       p_section_id: id,
       p_text: parsed.data.text ?? null,
       p_reviewed: parsed.data.reviewed === true,
     });
     if (error) throw error;
+
+    if (before?.section_key === "nature_of_specimen" && parsed.data.text !== undefined) {
+      const label = (before.cases as unknown as { specimen_label: string | null } | null)?.specimen_label ?? null;
+      await syncSpecimenLabel(supabase, before.case_id, label, before.text ?? "", parsed.data.text);
+    }
 
     const { data: section } = await supabase
       .from("case_sections")

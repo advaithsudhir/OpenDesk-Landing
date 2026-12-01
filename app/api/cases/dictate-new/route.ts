@@ -74,6 +74,8 @@ export async function POST(request: Request) {
       biopsy: {
         number,
         spoken: result.biopsy.spoken,
+        // Found by searching the transcript: the doctor must confirm it.
+        suggested: result.biopsy.suggested,
         matches_pattern: matchesPattern(number, lab.biopsyPattern),
         already_exists: alreadyExists,
       },

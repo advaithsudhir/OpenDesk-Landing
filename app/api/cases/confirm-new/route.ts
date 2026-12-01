@@ -13,6 +13,7 @@ import { NextResponse } from "next/server";
 import * as z from "zod/v4";
 import { verifyDraft } from "@/lib/pipeline/draft";
 import { toSectionPayload } from "@/lib/pipeline/save";
+import { cleanSpecimenLabel, specimenLabelFrom } from "@/lib/pipeline/specimen";
 import { attachDraftUsage, errorResponse, HttpError, requireUser } from "@/lib/pipeline/server";
 import { SECTION_KEYS } from "@/lib/pipeline/types";
 
@@ -52,10 +53,17 @@ export async function POST(request: Request) {
       throw new HttpError(400, `No dictation for ${stray.join(", ")}; edit those sections after the case is created.`);
     }
 
+    // The doctor's label, cleaned; if none, one made from Nature of specimen.
+    const natureText =
+      corrections.nature_of_specimen ?? draft.sections.find((s) => s.section_key === "nature_of_specimen")?.text ?? "";
+    const specimenLabel = body.specimen_label?.trim()
+      ? cleanSpecimenLabel(body.specimen_label)
+      : specimenLabelFrom(natureText);
+
     const { data: caseId, error } = await supabase.rpc("create_case_from_dictation", {
       p_lab_id: draft.lab_id,
       p_biopsy_no: biopsyNo,
-      p_specimen_label: body.specimen_label ?? null,
+      p_specimen_label: specimenLabel || null,
       p_sections: toSectionPayload(draft.sections, corrections),
       p_unplaced: draft.unassigned,
     });

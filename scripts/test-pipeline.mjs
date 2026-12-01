@@ -18,13 +18,68 @@ import { createClient } from "@supabase/supabase-js";
 import { runPipeline } from "../lib/pipeline/pipeline.ts";
 import { CHECKER_SYSTEM, CLEANER_SYSTEM, SPLITTER_SYSTEM } from "../lib/pipeline/systemPrompts.ts";
 import { matchesPattern } from "../lib/pipeline/biopsy.ts";
+import { ANATOMY_TERMS, buildSttTerms } from "../lib/pipeline/sttTerms.ts";
 
-const TRANSCRIPTS = [
-  "Biopsy B twenty-seven sixteen slash twenty-six. Clinical details gangrene of left third toe. " +
-    "Nature of specimen ray amputation specimen third toe. Macroscopy specimen measures two point five " +
-    "by two centimetres skin appears grey black and eroded cut section grey brown.",
-  "Biopsy B twenty-seven twenty slash twenty-six. Clinical details cholelithiasis. Routine gall bladder, " +
-    "length seven, width three, wall thickness zero point three.",
+// Each case: a transcript, and checks on the result ([description, passed]).
+const section = (r, key) => r.sections.find((s) => s.section_key === key);
+const text = (r, key) => section(r, key)?.text ?? "";
+const issuesOf = (r, key) => section(r, key)?.check_issues ?? [];
+
+const CASES = [
+  {
+    transcript:
+      "Biopsy B twenty-seven sixteen slash twenty-six. Clinical details gangrene of left third toe. " +
+      "Nature of specimen ray amputation specimen third toe. Macroscopy specimen measures two point five " +
+      "by two centimetres skin appears grey black and eroded cut section grey brown.",
+    checks: (r) => [
+      ["biopsy number B2716/26, from the Splitter", r.biopsy.number === "B2716/26" && !r.biopsy.suggested],
+      ["nothing in Not placed", r.unassigned.length === 0],
+      ["no section needs review", r.sections.every((s) => !s.needs_review)],
+      ["no Cleaner flags", r.sections.every((s) => s.ai_flags.length === 0)],
+      ["macroscopy: 2.5 × 2.0 cm", text(r, "macroscopy").includes("2.5 × 2.0 cm")],
+      ["colours hyphenated: grey-black, grey-brown", /grey-black/.test(text(r, "macroscopy")) && /grey-brown/.test(text(r, "macroscopy"))],
+    ],
+  },
+  {
+    transcript:
+      "Biopsy B twenty-seven twenty slash twenty-six. Clinical details cholelithiasis. Routine gall bladder, " +
+      "length seven, width three, wall thickness zero point three.",
+    checks: (r) => [
+      ["biopsy number B2720/26", r.biopsy.number === "B2720/26"],
+      ["macroscopy: 7 × 3 cm and 0.3 cm (no decimals added)", /7 × 3 cm/.test(text(r, "macroscopy")) && /0\.3 cm/.test(text(r, "macroscopy"))],
+      [
+        "macroscopy's only issue is 'Blanks not filled: serosa, mucosa, calculi'",
+        issuesOf(r, "macroscopy").length === 1 && issuesOf(r, "macroscopy")[0].message === "Blanks not filled: serosa, mucosa, calculi",
+      ],
+      ["no Checker NUMBER issue for 7 × 3 cm", !issuesOf(r, "macroscopy").some((i) => i.source === "checker")],
+      ["clinical details: no flags (cholelithiasis is in the glossary)", (section(r, "clinical_details")?.ai_flags.length ?? 1) === 0],
+      ["nothing in Not placed", r.unassigned.length === 0],
+    ],
+  },
+  {
+    // The first real phone test, as speech-to-text heard it.
+    transcript:
+      "C number b 2716 slash 26. Clinical details gangrene of left third two. Nature of specimen ray amputation " +
+      "specimen third two. Macroscopy specimen measures two point five by two centimetres skin appears grey black " +
+      "and eroded with cut section grey brown.",
+    checks: (r) => {
+      const clinical = section(r, "clinical_details");
+      return [
+        // The Splitter may read it itself, or the transcript search suggests it.
+        [
+          `biopsy number B2716/26 (${r.biopsy.suggested ? "suggested by the search, to confirm" : "read by the Splitter"})`,
+          r.biopsy.number === "B2716/26",
+        ],
+        ["heard as: includes 'b 2716 slash 26'", (r.biopsy.spoken ?? "").includes("b 2716 slash 26")],
+        ["biopsy words not left in any section", r.sections.every((s) => !/2716/.test(s.text))],
+        ["nothing in Not placed (no 'C number', no filler)", r.unassigned.length === 0],
+        ["'third two' kept as heard", /third two/i.test(text(r, "clinical_details"))],
+        ["never turned into digits ('3rd 2', '32')", r.sections.every((s) => !/3rd 2|\b32\b/.test(s.text))],
+        ["'third two' flagged as possible mishearing", !!clinical?.ai_flags.some((f) => /third two/i.test(f.text) && f.reason === "possible mishearing")],
+        ["colours hyphenated: grey-black, grey-brown", /grey-black/.test(text(r, "macroscopy")) && /grey-brown/.test(text(r, "macroscopy"))],
+      ];
+    },
+  },
 ];
 
 // USD per million tokens (cache write = 5-minute TTL). Check
@@ -106,7 +161,7 @@ async function loadLab() {
   };
 }
 
-/* ---------- 2. Run both transcripts ---------- */
+/* ---------- 2. Run the cases ---------- */
 
 const line = (c = "─") => console.log(c.repeat(78));
 const show = (label, value) => console.log(`${label}:\n${JSON.stringify(value, null, 2)}\n`);
@@ -122,8 +177,14 @@ function cost(u) {
 
 const lab = await loadLab();
 const totals = [];
+const failures = [];
 
-for (const [i, transcript] of TRANSCRIPTS.entries()) {
+const keyterms = buildSttTerms(lab);
+console.log(
+  `Speech keyterms for this lab: ${keyterms.length} (${keyterms.filter((t) => ANATOMY_TERMS.includes(t)).length} built-in anatomy words fit)\n`
+);
+
+for (const [i, { transcript, checks }] of CASES.entries()) {
   line("═");
   console.log(`CASE ${i + 1}\n${transcript}`);
   line("═");
@@ -141,7 +202,9 @@ for (const [i, transcript] of TRANSCRIPTS.entries()) {
   show("SPLITTER OUTPUT", result.debug.splitter);
   console.log(
     `Biopsy number: ${result.biopsy.number ?? "(not clear)"}  ` +
-      `matches lab pattern: ${matchesPattern(result.biopsy.number, lab.biopsyPattern)}\n`
+      `matches lab pattern: ${matchesPattern(result.biopsy.number, lab.biopsyPattern)}` +
+      (result.biopsy.suggested ? `  — SUGGESTED, please confirm — heard as: "${result.biopsy.spoken}"` : "") +
+      "\n"
   );
   show("NOT PLACED (after recoverUnplacedText, template checks and Cleaner 'misplaced')", result.unassigned);
 
@@ -155,6 +218,13 @@ for (const [i, transcript] of TRANSCRIPTS.entries()) {
     else console.log("  Checker ok, code checks passed.\n");
   }
   line();
+
+  console.log("CHECKS");
+  for (const [label, ok] of checks(result)) {
+    console.log(`  ${ok ? "✓" : "✗"} ${label}`);
+    if (!ok) failures.push(`case ${i + 1}: ${label}`);
+  }
+  console.log();
 
   console.log("TOKEN USAGE");
   console.table(
@@ -178,6 +248,9 @@ if (totals.length) {
   console.log(
     `Average estimated AI cost per case: ₹${(avg * USD_INR).toFixed(2)} at ₹${USD_INR}/USD.\n` +
       "Not included: speech-to-text (no audio here). Case 1 usually pays to write the prompt cache;\n" +
-      "case 2 should show cache_read tokens, which is what most real cases will look like."
+      "later cases should show cache_read tokens, which is what most real cases will look like."
   );
 }
+
+console.log(failures.length ? `\n${failures.length} check(s) failed:\n  ${failures.join("\n  ")}` : "\nAll checks passed.");
+if (failures.length) process.exitCode = 1;

@@ -22,6 +22,7 @@ import {
   requireUser,
   roleIn,
   sttTerms,
+  syncSpecimenLabel,
 } from "@/lib/pipeline/server";
 import { transcribe } from "@/lib/pipeline/stt";
 import { PipelineError, type Mode, type SectionKey, type UsageRecord } from "@/lib/pipeline/types";
@@ -47,7 +48,7 @@ export async function POST(request: Request) {
 
     const { data: theCase } = await supabase
       .from("cases")
-      .select("id, lab_id, biopsy_no, status")
+      .select("id, lab_id, biopsy_no, status, specimen_label")
       .eq("id", caseId)
       .maybeSingle();
     if (!theCase) throw new HttpError(404, "Case not found.");
@@ -93,6 +94,10 @@ export async function POST(request: Request) {
       });
       if (error) throw error;
       status = data as string;
+      const nature = result.sections.find((s) => s.section_key === "nature_of_specimen");
+      if (nature) {
+        await syncSpecimenLabel(supabase, caseId, theCase.specimen_label, existing.nature_of_specimen ?? "", nature.text);
+      }
     }
 
     return NextResponse.json({

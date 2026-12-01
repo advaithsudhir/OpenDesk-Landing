@@ -387,6 +387,26 @@ export function recoverUnplacedText(
 }
 
 /* ------------------------------------------------------------------ */
+/* Filler: never worth a "Not placed" item                             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Small words that carry no report content on their own. Deliberately
+ * excludes negatives ("no", "not", "without") and sides ("left", "right"):
+ * those always matter.
+ */
+const FILLER_WORDS = new Set([
+  "with", "and", "the", "a", "an", "of", "um", "umm", "uh", "er", "erm", "ah", "hmm",
+  "is", "are", "was", "to", "in", "on", "at", "so", "then", "also", "okay", "ok", "yes", "now", "but", "or",
+]);
+
+/** True if the text is only filler words and punctuation (e.g. "with", "and the", "um,"). */
+export function isFillerOnly(text: string): boolean {
+  const ws = words(text).map(normWord);
+  return ws.every((w) => FILLER_WORDS.has(w));
+}
+
+/* ------------------------------------------------------------------ */
 /* Section templates                                                    */
 /* ------------------------------------------------------------------ */
 

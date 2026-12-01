@@ -8,11 +8,13 @@
 import {
   checkTemplateUse,
   fillTemplate,
+  isFillerOnly,
   recoverUnplacedText,
   runReportChecks,
   templateBlanks,
   type SplitResult,
 } from "../../reportChecks";
+import { findBiopsyNumber, isBiopsyLeadOnly, matchesPattern, removeWordSequence } from "./biopsy";
 import { callClaude } from "./claude";
 import { aiModels } from "./config";
 import {
@@ -109,7 +111,7 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
   const rawText = new Map<SectionKey, string>();
   /** What was actually heard for the section (saved as raw_transcript). */
   const heard = new Map<SectionKey, string>();
-  let biopsy: PipelineResult["biopsy"] = { spoken: null, number: null };
+  let biopsy: PipelineResult["biopsy"] = { spoken: null, number: null, suggested: false };
   let splitterDebug: unknown = null;
 
   /* 1. Splitter, or straight into one section ----------------------- */
@@ -144,6 +146,7 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
         biopsy = {
           spoken: data.biopsy.spoken,
           number: data.biopsy.number ? data.biopsy.number.replace(/\s+/g, "").toUpperCase() : null,
+          suggested: false,
         };
       }
     }
@@ -205,6 +208,34 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
         message: "This section has words that weren't in the dictation.",
         detail: invented,
       });
+    }
+
+    // No clear biopsy number from the Splitter: search the whole transcript
+    // for one matching the lab's pattern. Only a suggestion for the doctor
+    // to confirm. Its words come out of the sections and "Not placed".
+    if (!biopsy.number || matchesPattern(biopsy.number, lab.biopsyPattern) === false) {
+      const guess = findBiopsyNumber(transcript, lab.biopsyPattern);
+      if (guess) {
+        biopsy = { spoken: guess.heard, number: guess.number, suggested: true };
+        const strip = (text: string) => removeWordSequence(text, guess.heard) ?? removeWordSequence(text, guess.core);
+        for (const key of SECTION_KEYS) {
+          const text = guard.sections[key];
+          const stripped = text ? strip(text) : null;
+          if (stripped !== null) guard.sections[key] = stripped;
+        }
+        for (let i = unassigned.length - 1; i >= 0; i--) {
+          const stripped = strip(unassigned[i].text);
+          if (stripped === null) continue;
+          if (stripped && !isFillerOnly(stripped)) unassigned[i] = { ...unassigned[i], text: stripped };
+          else unassigned.splice(i, 1);
+        }
+      }
+    }
+
+    // With a biopsy number found, leftover lead words ("C number", misheard
+    // "biopsy number") are not worth a "Not placed" item.
+    if (biopsy.number) {
+      for (let i = unassigned.length - 1; i >= 0; i--) if (isBiopsyLeadOnly(unassigned[i].text)) unassigned.splice(i, 1);
     }
 
     for (const key of SECTION_KEYS) {
@@ -373,7 +404,8 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
   return {
     biopsy,
     sections: [...results.values()],
-    unassigned: unassigned.filter((u) => u.text.trim()),
+    // Single filler words ("with", "and", "um") are not worth a "Not placed" item.
+    unassigned: unassigned.filter((u) => u.text.trim() && !isFillerOnly(u.text)),
     usage,
     debug: { splitter: splitterDebug, cleaner: cleanerDebug, checker: checkerDebug },
   };

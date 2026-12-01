@@ -8,6 +8,7 @@ import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { ApiError, sendAudio, sendJson, type ApiSection, type Unassigned } from "@/lib/app/api";
 import { SECTION_LABELS, type SectionKey } from "@/lib/app/format";
+import { cleanSpecimenLabel, SPECIMEN_LABEL_MAX, specimenLabelFrom } from "@/lib/pipeline/specimen";
 import styles from "../ui.module.css";
 import ProcessingSheet from "./ProcessingSheet";
 import RecordingSheet from "./RecordingSheet";
@@ -16,7 +17,14 @@ import Sheet from "./Sheet";
 type Draft = {
   draft_id: string;
   draft_token: string;
-  biopsy: { number: string | null; spoken: string | null; matches_pattern: boolean | null; already_exists: boolean | null };
+  biopsy: {
+    number: string | null;
+    spoken: string | null;
+    /** Found by searching the transcript: must be confirmed. */
+    suggested: boolean;
+    matches_pattern: boolean | null;
+    already_exists: boolean | null;
+  };
   sections: ApiSection[];
   unassigned: Unassigned[];
 };
@@ -90,8 +98,15 @@ function ConfirmSheet({
   const [texts, setTexts] = useState<Record<string, string>>(
     Object.fromEntries(draft.sections.map((s) => [s.section_key, s.text]))
   );
-  const nature = draft.sections.find((s) => s.section_key === "nature_of_specimen")?.text ?? "";
-  const [specimen, setSpecimen] = useState(nature.replace(/\.$/, "").slice(0, 60));
+  // A suggested number (found by searching the transcript) must be
+  // confirmed, or corrected, before saving.
+  const [biopsyConfirmed, setBiopsyConfirmed] = useState(!draft.biopsy.suggested);
+  // The label follows Nature of specimen until the doctor types their own.
+  const [specimen, setSpecimen] = useState(specimenLabelFrom(texts.nature_of_specimen ?? ""));
+  const [specimenTyped, setSpecimenTyped] = useState(false);
+  useEffect(() => {
+    if (!specimenTyped) setSpecimen(specimenLabelFrom(texts.nature_of_specimen ?? ""));
+  }, [texts.nature_of_specimen, specimenTyped]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -134,7 +149,7 @@ function ConfirmSheet({
       const res = await sendJson<{ case_id: string }>("/api/cases/confirm-new", "POST", {
         draft_token: draft.draft_token,
         biopsy_no: trimmed,
-        specimen_label: specimen.trim() || null,
+        specimen_label: cleanSpecimenLabel(specimen) || null,
         corrections,
       });
       router.push(`/app/cases/${res.case_id}`);
@@ -145,7 +160,7 @@ function ConfirmSheet({
     }
   };
 
-  const canSave = !!trimmed && exists !== true && !saving;
+  const canSave = !!trimmed && exists !== true && biopsyConfirmed && !saving;
 
   return (
     <Sheet
@@ -170,7 +185,10 @@ function ConfirmSheet({
         id="biopsy-no"
         className={styles.biopsyInput}
         value={biopsyNo}
-        onChange={(e) => setBiopsyNo(e.target.value.toUpperCase())}
+        onChange={(e) => {
+          setBiopsyNo(e.target.value.toUpperCase());
+          setBiopsyConfirmed(true); // typing it is confirming it
+        }}
         placeholder="Not heard — type it"
         autoCapitalize="characters"
         autoCorrect="off"
@@ -178,7 +196,17 @@ function ConfirmSheet({
         aria-describedby="biopsy-warnings"
       />
       <div id="biopsy-warnings" aria-live="polite">
-        {!trimmed && <p className={`${styles.notice} ${styles.noticeAmber}`}>The biopsy number wasn&apos;t clear. Type it to save.</p>}
+        {draft.biopsy.suggested && !biopsyConfirmed && (
+          <div className={`${styles.notice} ${styles.noticeAmber}`}>
+            <p style={{ margin: 0 }}>
+              Please confirm — heard as: “{draft.biopsy.spoken}”
+            </p>
+            <button type="button" className={styles.checkedButton} onClick={() => setBiopsyConfirmed(true)}>
+              {draft.biopsy.number} is correct
+            </button>
+          </div>
+        )}
+        {!trimmed &&<p className={`${styles.notice} ${styles.noticeAmber}`}>The biopsy number wasn&apos;t clear. Type it to save.</p>}
         {matches === false && (
           <p className={`${styles.notice} ${styles.noticeAmber}`}>This doesn&apos;t match the lab&apos;s biopsy number format. Check it before saving.</p>
         )}
@@ -186,7 +214,11 @@ function ConfirmSheet({
           <p className={`${styles.notice} ${styles.noticeAmber}`}>A case with this biopsy number already exists. Change the number to save.</p>
         )}
       </div>
-      {draft.biopsy.spoken && <p className={styles.hint} style={{ margin: "6px 4px 0" }}>Heard: “{draft.biopsy.spoken}”</p>}
+      {draft.biopsy.spoken && !draft.biopsy.suggested && (
+        <p className={styles.hint} style={{ margin: "6px 4px 0" }}>
+          Heard: “{draft.biopsy.spoken}”
+        </p>
+      )}
 
       <div className={styles.group} style={{ marginTop: 20 }}>
         <div className={styles.fieldRow}>
@@ -197,7 +229,11 @@ function ConfirmSheet({
             id="specimen"
             className={styles.fieldInput}
             value={specimen}
-            onChange={(e) => setSpecimen(e.target.value)}
+            onChange={(e) => {
+              setSpecimen(e.target.value);
+              setSpecimenTyped(e.target.value.trim() !== "");
+            }}
+            maxLength={SPECIMEN_LABEL_MAX}
             placeholder="Short label for the list"
           />
         </div>
