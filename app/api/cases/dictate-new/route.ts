@@ -1,0 +1,89 @@
+// POST /api/cases/dictate-new
+// Form data: audio (the recording).
+// Runs speech-to-text and the whole pipeline, and returns a DRAFT for the
+// doctor to check. Saves nothing except the ai_usage rows (with a draft_id,
+// attached to the case if the draft is confirmed).
+
+import { randomUUID } from "node:crypto";
+import { NextResponse } from "next/server";
+import { signDraft } from "@/lib/pipeline/draft";
+import { runPipeline } from "@/lib/pipeline/pipeline";
+import { publicSection } from "@/lib/pipeline/save";
+import {
+  errorResponse,
+  loadLabContext,
+  matchesPattern,
+  readAudio,
+  recordUsage,
+  requireLab,
+  requireUser,
+  sttTerms,
+} from "@/lib/pipeline/server";
+import { transcribe } from "@/lib/pipeline/stt";
+import { PipelineError, type UsageRecord } from "@/lib/pipeline/types";
+
+export const runtime = "nodejs";
+export const maxDuration = 300;
+
+export async function POST(request: Request) {
+  const draftId = randomUUID();
+  let labId: string | null = null;
+  let usage: UsageRecord[] = [];
+  try {
+    const { supabase, user } = await requireUser();
+    ({ labId } = await requireLab(supabase, user.id));
+    const { bytes, mimeType } = await readAudio(await request.formData());
+    const lab = await loadLabContext(supabase, labId);
+
+    const stt = await transcribe(bytes, mimeType, sttTerms(lab));
+    usage = [stt.usage];
+    const result = await runPipeline({
+      transcript: stt.transcript,
+      lab,
+      mode: "replace",
+      sectionKey: null,
+      currentSection: null,
+      existing: {},
+      priorUsage: usage,
+    });
+    usage = result.usage;
+
+    const number = result.biopsy.number;
+    let alreadyExists: boolean | null = null;
+    if (number) {
+      const { count, error } = await supabase
+        .from("cases")
+        .select("id", { count: "exact", head: true })
+        .eq("lab_id", labId)
+        .eq("biopsy_no", number);
+      if (!error) alreadyExists = (count ?? 0) > 0;
+    }
+
+    const draftToken = signDraft({
+      draft_id: draftId,
+      lab_id: labId,
+      user_id: user.id,
+      biopsy: result.biopsy,
+      sections: result.sections,
+      unassigned: result.unassigned,
+    });
+
+    return NextResponse.json({
+      draft_id: draftId,
+      draft_token: draftToken,
+      biopsy: {
+        number,
+        spoken: result.biopsy.spoken,
+        matches_pattern: matchesPattern(number, lab.biopsyPattern),
+        already_exists: alreadyExists,
+      },
+      sections: result.sections.map(publicSection),
+      unassigned: result.unassigned,
+    });
+  } catch (err) {
+    if (err instanceof PipelineError && err.usage.length) usage = err.usage;
+    return errorResponse(err);
+  } finally {
+    if (labId) await recordUsage(usage, { labId, draftId });
+  }
+}

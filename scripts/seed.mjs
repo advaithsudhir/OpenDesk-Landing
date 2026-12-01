@@ -91,7 +91,7 @@ const { data: existing, error: findError } = await supabase.from("labs").select(
 if (findError) fail(`couldn't read labs (has the migration been run?): ${findError.message}`);
 if (existing.length > 1) fail(`found ${existing.length} labs named "${LAB_NAME}"; fix that by hand first`);
 
-const values = { name: LAB_NAME, report_email: reportEmail, glossary };
+const values = { name: LAB_NAME, report_email: reportEmail, glossary, biopsy_pattern: "^B\\d{3,5}/\\d{2}$" };
 const { data: lab, error: labError } = existing.length
   ? await supabase.from("labs").update(values).eq("id", existing[0].id).select("id").single()
   : await supabase.from("labs").insert(values).select("id").single();
@@ -103,6 +103,27 @@ const { error: memberError } = await supabase
   .from("lab_members")
   .upsert({ lab_id: lab.id, user_id: admin.id, role: "admin", full_name: fullName }, { onConflict: "lab_id,user_id" });
 if (memberError) fail(`couldn't add ${adminEmail} as admin: ${memberError.message}`);
+
+// 4. The two example templates, if the lab doesn't have them yet (the same
+//    ones the 20261202 migration adds; edits made since are kept).
+const exampleTemplates = [
+  {
+    name: "Routine gall bladder (example)",
+    trigger_phrases: ["routine gall bladder"],
+    section_key: "macroscopy",
+    body: "Gall bladder measuring [length] × [width] cm. Serosa is [serosa]. Wall thickness [wall thickness] cm. Mucosa is [mucosa]. [calculi].",
+  },
+  {
+    name: "Routine appendix (example)",
+    trigger_phrases: ["routine appendix"],
+    section_key: "macroscopy",
+    body: "Appendix measuring [length] cm in length and [diameter] cm in diameter. Serosa is [serosa]. Cut section shows [cut section].",
+  },
+];
+const { error: templateError } = await supabase
+  .from("section_templates")
+  .upsert(exampleTemplates.map((t) => ({ ...t, lab_id: lab.id })), { onConflict: "lab_id,name", ignoreDuplicates: true });
+if (templateError) fail(`couldn't add the example templates: ${templateError.message}`);
 
 console.log(
   `${existing.length ? "Updated" : "Created"} "${LAB_NAME}" (${lab.id}) with ${glossary.length} glossary terms; ${adminEmail} is its admin.`

@@ -1,0 +1,134 @@
+// Helpers shared by the API routes. Everything here uses the logged-in
+// user's Supabase session (so the database rules apply), except
+// recordUsage and attachDraftUsage, which use the service role: ai_usage
+// has no insert or update rule for users, so that people can't write or
+// change their own cost records.
+
+import { NextResponse } from "next/server";
+import type { SupabaseClient, User } from "@supabase/supabase-js";
+import { createAdminClient } from "../supabase/admin";
+import { createClient } from "../supabase/server";
+export { matchesPattern } from "./biopsy";
+import { PipelineError, SECTION_KEYS, type LabContext, type SectionKey, type UsageRecord } from "./types";
+
+export type Role = "doctor" | "staff" | "admin";
+
+export class HttpError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+export async function requireUser(): Promise<{ supabase: SupabaseClient; user: User }> {
+  const supabase = await createClient();
+  const { data, error } = await supabase.auth.getUser();
+  if (error || !data.user) throw new HttpError(401, "Please log in.");
+  return { supabase, user: data.user };
+}
+
+/** The user's lab: their first lab by name, as in the app shell. */
+export async function requireLab(supabase: SupabaseClient, userId: string): Promise<{ labId: string; role: Role }> {
+  const { data, error } = await supabase
+    .from("lab_members")
+    .select("role, labs ( id, name )")
+    .eq("user_id", userId);
+  if (error) throw new HttpError(500, "Couldn't read your lab.");
+  const labs = (data ?? [])
+    .map((m) => ({ role: m.role as Role, lab: m.labs as unknown as { id: string; name: string } | null }))
+    .filter((m): m is { role: Role; lab: { id: string; name: string } } => m.lab !== null)
+    .sort((a, b) => a.lab.name.localeCompare(b.lab.name));
+  if (!labs.length) throw new HttpError(403, "You're not part of a lab yet.");
+  return { labId: labs[0].lab.id, role: labs[0].role };
+}
+
+export async function roleIn(supabase: SupabaseClient, labId: string, userId: string): Promise<Role | null> {
+  const { data } = await supabase
+    .from("lab_members")
+    .select("role")
+    .eq("lab_id", labId)
+    .eq("user_id", userId)
+    .maybeSingle();
+  return (data?.role as Role | undefined) ?? null;
+}
+
+export async function loadLabContext(supabase: SupabaseClient, labId: string): Promise<LabContext> {
+  const [lab, templates] = await Promise.all([
+    supabase.from("labs").select("glossary, biopsy_pattern, match_decimals").eq("id", labId).single(),
+    supabase
+      .from("section_templates")
+      .select("id, name, trigger_phrases, section_key, body")
+      .eq("lab_id", labId)
+      .order("name"),
+  ]);
+  if (lab.error || templates.error) throw new HttpError(500, "Couldn't read the lab's glossary and templates.");
+  return {
+    labId,
+    glossary: (lab.data.glossary as string[] | null) ?? [],
+    templates: templates.data ?? [],
+    biopsyPattern: (lab.data.biopsy_pattern as string | null) ?? null,
+    matchDecimals: (lab.data.match_decimals as boolean | null) ?? true,
+  };
+}
+
+/** Words for speech-to-text to listen out for: template phrases first, then the glossary. */
+export function sttTerms(lab: LabContext): string[] {
+  return [...lab.templates.flatMap((t) => t.trigger_phrases), ...lab.glossary];
+}
+
+/** Reads the uploaded audio into memory. It is never written anywhere. */
+export async function readAudio(form: FormData): Promise<{ bytes: Uint8Array; mimeType: string }> {
+  const file = form.get("audio");
+  if (!(file instanceof Blob) || file.size === 0) throw new HttpError(400, "Send the recording as the 'audio' field.");
+  if (file.size > 25 * 1024 * 1024) throw new HttpError(413, "The recording is too large (25 MB at most).");
+  return { bytes: new Uint8Array(await file.arrayBuffer()), mimeType: file.type || "application/octet-stream" };
+}
+
+export function parseSectionKey(v: unknown): SectionKey | null {
+  return typeof v === "string" && (SECTION_KEYS as readonly string[]).includes(v) ? (v as SectionKey) : null;
+}
+
+/**
+ * SERVICE ROLE: saves ai_usage rows. Numbers and model names only.
+ * A failure here is logged (without any text) but doesn't fail the request.
+ */
+export async function recordUsage(
+  rows: UsageRecord[],
+  where: { labId: string; caseId?: string | null; draftId?: string | null }
+): Promise<void> {
+  if (!rows.length) return;
+  const { error } = await createAdminClient()
+    .from("ai_usage")
+    .insert(
+      rows.map((r) => ({
+        ...r,
+        lab_id: where.labId,
+        case_id: where.caseId ?? null,
+        draft_id: where.draftId ?? null,
+      }))
+    );
+  if (error) console.error("ai_usage insert failed", { code: error.code });
+}
+
+/** SERVICE ROLE: attaches a confirmed draft's ai_usage rows to its new case (the one change ai_usage allows). */
+export async function attachDraftUsage(draftId: string, labId: string, caseId: string): Promise<void> {
+  const { error } = await createAdminClient()
+    .from("ai_usage")
+    .update({ case_id: caseId })
+    .eq("draft_id", draftId)
+    .eq("lab_id", labId)
+    .is("case_id", null);
+  if (error) console.error("ai_usage attach failed", { code: error.code });
+}
+
+/** Turns any error into a JSON response. Never includes report text. */
+export function errorResponse(err: unknown): NextResponse {
+  if (err instanceof HttpError) return NextResponse.json({ error: err.message }, { status: err.status });
+  if (err instanceof PipelineError) return NextResponse.json({ error: err.message }, { status: err.status });
+  const pg = err as { code?: string; message?: string } | null;
+  if (pg?.code === "OD409") return NextResponse.json({ error: pg.message }, { status: 409 });
+  if (pg?.code === "23505") return NextResponse.json({ error: "That already exists." }, { status: 409 });
+  if (pg?.code === "42501") return NextResponse.json({ error: pg.message || "Not allowed." }, { status: 403 });
+  if (pg?.code === "22023") return NextResponse.json({ error: pg.message }, { status: 400 });
+  console.error("API error", { name: err instanceof Error ? err.name : typeof err, code: pg?.code });
+  return NextResponse.json({ error: "Something went wrong. Please try again." }, { status: 500 });
+}

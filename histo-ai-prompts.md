@@ -3,7 +3,7 @@
 Every time a doctor finishes a recording, the pipeline runs these steps in order:
 
 1. **Transcription** (speech-to-text, `STT_PROVIDER`): turns the audio into a raw transcript.
-2. **Splitter**: cuts the raw transcript into the report sections it belongs to. Anything it can't place goes into `unassigned`.
+2. **Splitter**: reads the biopsy number, notices any section template the doctor used (and the values for its blanks), and cuts the rest of the raw transcript into the report sections it belongs to. Anything it can't place goes into `unassigned`. Then code fills the templates' blanks.
 3. **Cleaner**: turns each section's raw text into clean report text. **One call per recording** covers every section the recording touched.
 4. **Checker**: a second, separate AI call that compares each section's raw text with its cleaned text and reports anything added, removed or changed in meaning. **One call per recording** covers every section.
 
@@ -11,26 +11,31 @@ If the recording is for a single section (the doctor pressed the microphone on t
 
 Code checks (`reportChecks.ts`) run alongside the AI steps. `recoverUnplacedText` runs on the Splitter output, and `runReportChecks` runs on each cleaned section. If any check finds a problem, that section is marked **Needs review** and the problem words are underlined for the doctor.
 
+The code checks compare numbers by value, so "2" written as "2.0" never fails them. Whether that padding is allowed is decided by the lab setting `labs.match_decimals`, which the Cleaner and Checker receive as NUMBER STYLE.
+
 ## Settings
 
 | Step | Model | Effort | Max output tokens |
 |---|---|---|---|
 | Splitter | env `AI_MODEL` (start with `claude-sonnet-5-5`) | `low` | 16000 |
 | Cleaner | env `AI_MODEL` | `medium` | 16000 |
-| Checker | env `AI_MODEL_CHECKER`, a cheaper model (start with `claude-haiku-5-5`) | `medium` | 16000 |
+| Checker | env `AI_MODEL_CHECKER`: **for now the same model as `AI_MODEL`**. Switch to a cheaper model (e.g. `claude-haiku-5-5`) only after testing it on past cases. If unset, `AI_MODEL` is used. | `medium` | 16000 |
+
+The code copy of the three system prompts is in `lib/pipeline/prompts.ts`. `npm run test:pipeline` warns if it differs from this file.
 
 - Set effort with `output_config: { effort: ... }`. Both models think by default, and those thinking tokens count against max output tokens. That is why the limit is 16000 and not 2000: a 2000 limit would cut off a multi-section reply.
 - **Do not send `temperature`** (or `top_p` / `top_k`). Sonnet 5.5 and Haiku 5.5 reject non-default values with a 400 error.
 - Ask for JSON with structured outputs (`output_config.format` with a JSON schema matching each OUTPUT below), so a reply always parses.
 - Send **only** the biopsy number and the dictated text. Never patient names, phone numbers or ages.
-- Before trusting the cheaper Checker, run it on real past cases with known errors. Make sure it catches what the `AI_MODEL` Checker caught.
+- Before switching the Checker to a cheaper model, run it on real past cases with known errors. Make sure it catches what the `AI_MODEL` Checker caught.
+- Doctors should not dictate patient names, ages or phone numbers. Whatever is dictated is sent to the speech-to-text provider and to Claude.
 
 ## Keeping the cost per case low
 
 **Prompt caching.** Every call sends its parts in this order, from most fixed to least fixed:
 
 1. `system` block 1: the step's fixed system prompt (below). Add `cache_control: { type: "ephemeral" }`.
-2. `system` block 2: the lab's context, which is the GLOSSARY plus the lab's section templates and EXAMPLES. Add `cache_control: { type: "ephemeral" }`.
+2. `system` block 2: the lab's context, which is the lab's NUMBER STYLE (`labs.match_decimals`), the GLOSSARY, and the lab's section templates and EXAMPLES. Add `cache_control: { type: "ephemeral" }`.
 3. `messages`: the per-recording user message (transcript, existing text). Never cached.
 
 Rules:
@@ -43,12 +48,14 @@ Rules:
 
 | step | model | tokens | audio_seconds |
 |---|---|---|---|
-| `transcription` | STT provider and model, e.g. `deepgram:nova-3` | 0 | length of the audio |
+| `transcription` | STT provider and model, e.g. `deepgram:nova-3-medical` | 0 | length of the audio |
 | `splitter` / `cleaner` / `checker` | the model ID actually used | from `response.usage` | null |
 
 Map the usage fields like this: `input_tokens` ← `usage.input_tokens` (uncached input only), `output_tokens` ← `usage.output_tokens`, `cache_read_tokens` ← `usage.cache_read_input_tokens`, `cache_write_tokens` ← `usage.cache_creation_input_tokens`. All four are needed to price a call correctly, because cached tokens are billed at different rates.
 
 Never put report text, transcripts or error messages into `ai_usage`. It holds only numbers and the names above.
+
+A dictation for a new case has no case yet. Its rows are saved with the lab and a `draft_id`, and they are attached to the case when the doctor confirms it. Rows for drafts that were never confirmed stay with no case. They are still real cost.
 
 ---
 
@@ -79,6 +86,16 @@ A heading may come after "next section", "section", "go to" or "now". Treat a ph
 
 You split one dictation recording from a histopathology laboratory into the sections of the report. You do not edit, correct or interpret anything. You only decide where each piece of the transcript belongs.
 
+BIOPSY NUMBER:
+The pathologist may say the biopsy number, usually first, e.g. "biopsy B thirty-one oh five slash twenty-five". Put the words exactly as they appear in TRANSCRIPT in "biopsy.spoken", and the written form in "biopsy.number": letters as capitals, numbers as digits, "slash" as "/", no spaces. Numbers are often said in pairs: "thirty-one oh five" is 3105, "nineteen forty" is 1940, "twenty-five" is 25. If any part is unclear, set "biopsy.number" to null. Never guess. If no biopsy number is said, set both to null.
+
+TEMPLATES:
+The lab's section templates are listed after these instructions. Each has a name, a section, the phrases that start it, and the names of its blanks. When the pathologist says a template's phrase (e.g. "routine appendix"), they then usually give values for its blanks ("length six, diameter zero point eight"). Report it in "templates_used":
+- "template_name": the template's name exactly as listed
+- "spoken": every word of TRANSCRIPT from the template phrase up to the last value given for it, exactly as said
+- "values": one entry per blank the pathologist gave a value for, with the blank's name as listed and the value exactly as said ("six", "zero point eight"). Do not convert numbers ("zero point eight" stays as said). Leave out blanks with no value.
+Text in "spoken" must not appear in any section.
+
 SECTIONS (use exactly these keys):
 - clinical_details
 - nature_of_specimen
@@ -93,7 +110,7 @@ HOW TO PLACE TEXT:
 
 ABSOLUTE RULES:
 1. Copy text exactly as it appears in TRANSCRIPT, word for word, including errors, filler words and spoken punctuation ("full stop", "comma"). Do not fix spelling and do not reword. A later step does the cleaning.
-2. Every word of TRANSCRIPT must end up in exactly one place: a section, "unassigned" or "commands_removed". Never drop anything.
+2. Every word of TRANSCRIPT must end up in exactly one place: "biopsy.spoken", a template's "spoken", a section, "unassigned" or "commands_removed". Never drop anything.
 3. Never add any word that is not in TRANSCRIPT.
 4. Put each section heading you acted on, and each pause/resume command, into "commands_removed", exactly as it appears in TRANSCRIPT. The only commands you may remove are the section headings listed above and these pause/resume commands: "pause recording", "pause dictation", "pause the recording", "stop recording for now", "resume recording", "resume dictation", "continue recording", "start recording again". Only remove a phrase when it is used as a command and stands on its own, never when it is part of a sentence.
 5. If the pathologist returns to a section later in the recording, join both parts in the order they were said.
@@ -102,13 +119,20 @@ INPUTS you will receive (in the user message):
 - CURRENT_SECTION: the section open on screen when recording started, or "none"
 - TRANSCRIPT: the raw speech-to-text output
 
-OUTPUT: return ONLY valid JSON. Leave out sections that got no text.
+OUTPUT: return ONLY valid JSON. List each section that got text once. Leave out sections that got no text.
 
 {
-  "sections": {
-    "macroscopy": "exact transcript text for this section",
-    "microscopy": "exact transcript text for this section"
-  },
+  "biopsy": { "spoken": "biopsy B thirty-one oh five slash twenty-five", "number": "B3105/25" },
+  "templates_used": [
+    {
+      "template_name": "Routine appendix",
+      "spoken": "routine appendix, length six, diameter zero point eight",
+      "values": [ { "blank": "length", "value": "six" }, { "blank": "diameter", "value": "zero point eight" } ]
+    }
+  ],
+  "sections": [
+    { "section_key": "clinical_details", "text": "exact transcript text for this section" }
+  ],
   "unassigned": [
     { "text": "exact transcript text", "reason": "no section named | unclear which section | other" }
   ],
@@ -117,10 +141,21 @@ OUTPUT: return ONLY valid JSON. Leave out sections that got no text.
 
 ---
 
+### Splitter — lab context (`system` block 2, cached)
+
+```
+TEMPLATES:
+- name: {{template_name}}
+  section: {{section_key}}
+  phrases: "{{trigger_phrase}}", "{{trigger_phrase}}"
+  blanks: {{blank}}, {{blank}}
+```
+
+Sorted by name. If the lab has no templates: `TEMPLATES: none`.
+
 ### Splitter — user message template
 
 ```
-BIOPSY: {{biopsy_no}}
 CURRENT_SECTION: {{section_key_or_none}}
 
 TRANSCRIPT:
@@ -129,11 +164,20 @@ TRANSCRIPT:
 
 ### After the Splitter: never drop text
 
-Pass the Splitter's JSON through `recoverUnplacedText(transcript, split)` from `reportChecks.ts`. It works in two steps:
+**Templates first.** For each entry in `templates_used`, find the lab's template: by exact name, else by name without a trailing "(...)", else by the trigger phrase that was spoken (each only if exactly one template matches). If none matches, its `spoken` text goes to `unassigned`. Otherwise:
+- `checkTemplateUse` checks the values were really said. A value word that wasn't said marks the section **Needs review**. Spoken words that were not the phrase, a blank's name, a value or a small connecting word go to `unassigned`.
+- `fillTemplate` puts the values into the blanks. Values for blanks the template doesn't have go to `unassigned`. Blanks with no value stay in the text as `[name]`, and the section is marked **Needs review** with "Blanks not filled: …".
+- The filled template becomes the start of that section's raw text, followed by anything else dictated for that section.
+
+If `biopsy.spoken` is longer than 12 words, it goes to `unassigned` too: a biopsy number is never that long.
+
+Then pass everything through `recoverUnplacedText(transcript, split, [biopsy.spoken, ...templates' spoken])` from `reportChecks.ts`. It works in two steps:
 - It compares the words of the transcript with every word the Splitter placed. Any word the Splitter lost is added to `unassigned` with reason `missed by splitter`. So is any `commands_removed` entry that is not a real command.
 - It lists any word the Splitter **added** that was not in the transcript (`inventedWords`, per section). Mark those sections **Needs review**.
 
-The API response sent back to the app **must** include the final `unassigned` list. The app shows it in a **"Not placed"** box above the sections, where the doctor can move each item into a section (it then goes through the Cleaner and Checker) or dismiss it. "Approve and email" stays disabled while the "Not placed" box has items. Unassigned text never goes to the Cleaner, and it is never thrown away without the doctor's action.
+The API response sent back to the app **must** include the final `unassigned` list. It is saved in the `unplaced_text` table, so it survives reloads. The app shows it in a **"Not placed"** box above the sections, where the doctor can move each item into a section (it then goes through the Cleaner and Checker) or dismiss it. A moved or dismissed item is kept in the table, with who did it and when. "Approve and email" stays disabled while the "Not placed" box has items. Unassigned text never goes to the Cleaner, and it is never thrown away without the doctor's action.
+
+The Cleaner's `misplaced` items go into the same box.
 
 ---
 
@@ -155,8 +199,8 @@ ABSOLUTE RULES (never break these):
 3. Never change the meaning of anything said. Keep every negative exactly: "no", "not", "without", "absent", "negative for", "no evidence of", "free of".
 4. Keep every number, measurement, count and unit exactly as said. You may only change how it is written (see Formatting).
 5. Keep laterality exactly: "left" stays left, "right" stays right.
-6. If a word is unclear, sounds wrong, or could be a mishearing of a medical term, keep your best reading in the text and list it in "flags". Do not silently guess.
-7. Only output text for each section under that section's key. If the pathologist clearly dictated content that belongs to a different section (for example, a diagnosis while dictating microscopy), do not drop it and do not move it: leave it out of "text" and put it in that section's "misplaced" with the section it seems to belong to.
+6. If a word is unclear, sounds wrong, or could be a mishearing of a medical term, keep your best reading in the text and list it in "flags". Do not silently guess. See FLAGS for what may and may not be flagged.
+7. Only output text for each section in that section's own object. If the pathologist clearly dictated content that belongs to a different section (for example, a diagnosis while dictating microscopy), do not drop it and do not move it: leave it out of "text" and put it in that section's "misplaced" with the section it seems to belong to.
 
 WHAT YOU MAY FIX:
 - Spelling of medical and ordinary words, using the lab's spelling in GLOSSARY (default: British/Indian spelling, e.g. haemorrhage, oedema, tumour, haematoxylin).
@@ -164,11 +208,22 @@ WHAT YOU MAY FIX:
 - Grammar, punctuation, capitalisation and sentence breaks.
 - Filler words and false starts ("um", "er", "sorry", "I mean", repeated words), and spoken commands (see below).
 
+FLAGS (only for doubts about the transcription itself):
+- Flag a word or phrase only when: you could not make it out ("unclear"); it may have been misheard ("possible mishearing"); it is a medical term that is not in GLOSSARY ("not in glossary"); or the pathologist's sentence was cut off part-way ("incomplete sentence").
+- Never flag medical content. Do not flag missing laterality, missing measurements, missing dimensions, missing information, unusual or unexpected findings, or anything you think the pathologist should have said. That is the pathologist's job, not yours.
+- Do NOT flag: "Excision biopsy of breast lump." for not saying left or right. Do NOT flag: "Specimen measures 4 × 3 cm." for giving only two dimensions. Do NOT flag: "Received a gall bladder." for missing a description.
+- DO flag: "lymphoplasmatic" as a possible mishearing of "lymphoplasmacytic".
+- If nothing is in doubt, return "flags": [].
+
 FORMATTING:
-- Numbers: write as digits. "two point five by two centimetres" → "2.5 × 2.0 cm". "three" → "3". Ordinals: "third toe" → "3rd toe".
-- Dimensions: use "×" between dimensions and the unit once at the end: "4 × 3 × 2 cm".
+- Numbers: write as digits, keeping each value exactly as said. "three centimetres" → "3 cm". "zero point three" → "0.3". Ordinals: "third toe" → "3rd toe".
+- Dimensions: use "×" between dimensions and the unit once at the end. "four by three by two centimetres" → "4 × 3 × 2 cm".
+- Decimals in a measurement with several dimensions follow NUMBER STYLE (given after these instructions):
+  - NUMBER STYLE "match decimals": if any dimension of the measurement has decimals, write every dimension of that measurement with the same number of decimals. "two point five by two centimetres" → "2.5 × 2.0 cm". "one point two five by one by zero point five" → "1.25 × 1.00 × 0.50 cm". If no dimension has decimals, add none: "four by three by two centimetres" → "4 × 3 × 2 cm". A single number is never changed: "three centimetres" → "3 cm".
+  - NUMBER STYLE "as dictated": write every number exactly as said. "two point five by two centimetres" → "2.5 × 2 cm".
 - Units: cm, mm, g, ml.
 - Keep the pathologist's wording and sentence order. Do not rewrite into your own style.
+- Text in square brackets, such as [serosa], is an unfilled template blank. Keep it exactly as it is, brackets included.
 - diagnosis section: one diagnosis per line. If the lab style in EXAMPLES or TEMPLATES uses "- " before additional lines, follow it.
 
 SPOKEN COMMANDS (act on them, do not write them out):
@@ -181,18 +236,19 @@ SPOKEN COMMANDS (act on them, do not write them out):
 - "pause recording", "pause dictation", "pause the recording", "stop recording for now", "resume recording", "resume dictation", "continue recording", "start recording again" → remove (log as type "command")
 
 INPUTS:
-- In the system prompt, after these instructions: GLOSSARY (the lab's preferred terms and spellings), and per section TEMPLATES and EXAMPLES (past approved text from this lab, to match style).
+- In the system prompt, after these instructions: NUMBER STYLE ("match decimals" or "as dictated"), GLOSSARY (the lab's preferred terms and spellings), and per section TEMPLATES and EXAMPLES (past approved text from this lab, to match style).
 - In the user message, one block per section:
   - SECTION: the section key
   - MODE: "replace" or "append"
   - EXISTING_TEXT: the section's current text (only used when MODE is "append"; return the full combined text)
   - TRANSCRIPT: the raw text for this section
 
-OUTPUT: return ONLY valid JSON, with one object per section you were given, under that section's key, and no other text:
+OUTPUT: return ONLY valid JSON, with one object per section you were given, and no other text:
 
 {
-  "sections": {
-    "macroscopy": {
+  "sections": [
+    {
+      "section_key": "macroscopy",
       "text": "the final cleaned text for this section",
       "flags": [
         { "text": "exact words as they appear in your output", "reason": "unclear | possible mishearing | not in glossary | incomplete sentence" }
@@ -204,7 +260,7 @@ OUTPUT: return ONLY valid JSON, with one object per section you were given, unde
         { "text": "content that belongs elsewhere", "likely_section": "diagnosis" }
       ]
     }
-  }
+  ]
 }
 
 If a section's TRANSCRIPT is empty or meaningless, return its "text" as EXISTING_TEXT (or "" if none) and one flag with reason "unclear".
@@ -214,6 +270,8 @@ If a section's TRANSCRIPT is empty or meaningless, return its "text" as EXISTING
 ### Cleaner — lab context (`system` block 2, cached)
 
 ```
+NUMBER STYLE: {{"match decimals" if labs.match_decimals else "as dictated"}}
+
 GLOSSARY:
 {{glossary_terms_sorted_one_per_line}}
 
@@ -253,7 +311,14 @@ If the Cleaner's reply is missing a section it was given, do not leave that text
 
 ## 3. Checker — system prompt
 
-Copy everything between the lines into `system` block 1. Put the GLOSSARY into `system` block 2 (see "Keeping the cost per case low").
+Copy everything between the lines into `system` block 1. Put NUMBER STYLE and the GLOSSARY into `system` block 2 (see "Keeping the cost per case low"):
+
+```
+NUMBER STYLE: {{"match decimals" if labs.match_decimals else "as dictated"}}
+
+GLOSSARY:
+{{glossary_terms_sorted_one_per_line}}
+```
 
 ---
 
@@ -269,19 +334,24 @@ Report an issue for each of these:
 
 Ignore: spelling fixes of the same word, punctuation, capitalisation, removed filler words, spoken commands (including "pause recording" / "resume recording" and similar), and number formatting that keeps the same value ("two point five" vs "2.5"). Content the editor listed as MISPLACED is not OMITTED.
 
+NUMBER STYLE (given after these instructions) decides one more case:
+- "match decimals": the editor writes every dimension of a measurement with the same number of decimals. Zeros added this way are formatting, NOT a NUMBER change: "two point five by two centimetres" → "2.5 × 2.0 cm" is correct and must not be reported. A changed value still is: "2.5 × 3.0 cm" is a NUMBER issue.
+- "as dictated": numbers must be written as said. Report decimals that were not said ("two" written as "2.0") as NUMBER.
+
 When unsure whether something is a real difference, report it. A false alarm is far safer than a missed error.
 
 OUTPUT: return ONLY valid JSON, with one object per section you were given:
 
 {
-  "sections": {
-    "macroscopy": {
+  "sections": [
+    {
+      "section_key": "macroscopy",
       "ok": true,
       "issues": [
         { "type": "ADDED | OMITTED | NEGATION | NUMBER | LATERALITY | TERM", "transcript_text": "...", "cleaned_text": "...", "explanation": "one short sentence" }
       ]
     }
-  }
+  ]
 }
 
 "ok" must be false if that section has at least one issue.
@@ -304,6 +374,8 @@ MISPLACED:
 SECTION: ...
 ```
 
+In "append" mode, TRANSCRIPT is the section's existing text followed by the new dictation. The existing text counts as already said, so it isn't reported as ADDED.
+
 If the Checker's reply is missing a section, treat that section as **Needs review**. Never treat it as ok.
 
 ---
@@ -318,6 +390,8 @@ If the Checker's reply is missing a section, treat that section as **Needs revie
 | any | any | fail | **Needs review**, issues shown above the text |
 | any | missing for this section | any | **Needs review** |
 | any | any | Splitter invented words in this section | **Needs review** |
+| any | any | template blanks not filled, or a template value that wasn't said | **Needs review** |
+| missing for this section | any | any | **Needs review**, raw text shown |
 
 The doctor can always edit and approve. The "Approve and email" button stays disabled while any section is **Needs review**, until the doctor taps "I've checked this" on that section. It also stays disabled while the "Not placed" box has items.
 

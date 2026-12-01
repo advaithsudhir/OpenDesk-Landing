@@ -113,7 +113,12 @@ export function spokenNumbersToDigits(input: string): string {
   return out.join(" ");
 }
 
-/** All numbers in a text, normalised (2.0 -> 2, 02 -> 2), sorted. */
+/**
+ * All numbers in a text, normalised (2.0 -> 2, 02 -> 2), sorted.
+ * Numbers are compared by value on purpose: "2" written as "2.0" to match
+ * another dimension (labs.match_decimals) is NOT a number change. Whether
+ * that padding is wanted is a style question for the Cleaner and Checker.
+ */
 function extractNumbers(text: string): string[] {
   const withDigits = spokenNumbersToDigits(text);
   const matches = withDigits.match(/\d+(?:\.\d+)?/g) ?? [];
@@ -327,7 +332,12 @@ function isAllowedCommand(phrase: string): boolean {
  * which of two identical words was placed. That's fine for its purpose:
  * making sure every word is accounted for.
  */
-export function recoverUnplacedText(transcript: string, split: SplitResult): SplitGuardResult {
+export function recoverUnplacedText(
+  transcript: string,
+  split: SplitResult,
+  /** Other text the Splitter used up, e.g. the spoken biopsy number and template dictation. */
+  alsoPlaced: string[] = []
+): SplitGuardResult {
   const unassigned: UnassignedItem[] = [...(split.unassigned ?? [])];
   const commands: string[] = [];
   for (const c of split.commands_removed ?? []) {
@@ -354,6 +364,7 @@ export function recoverUnplacedText(transcript: string, split: SplitResult): Spl
   }
   for (const item of unassigned) for (const w of words(item.text)) take(w);
   for (const c of commands) for (const w of words(c)) take(w);
+  for (const t of alsoPlaced) for (const w of words(t)) take(w);
 
   // What's left in `said` was dropped. Rebuild it in spoken order, keeping
   // the last occurrences of repeated words (the earlier ones were placed).
@@ -376,6 +387,94 @@ export function recoverUnplacedText(transcript: string, split: SplitResult): Spl
 }
 
 /* ------------------------------------------------------------------ */
+/* Section templates                                                    */
+/* ------------------------------------------------------------------ */
+
+const BLANK_RE = /\[([^\[\]]+)\]/g;
+const normBlank = (b: string) => b.trim().toLowerCase().replace(/\s+/g, " ");
+
+/** The blank names in a template body, in order, e.g. ["length", "width"]. */
+export function templateBlanks(body: string): string[] {
+  return [...new Set([...body.matchAll(BLANK_RE)].map((m) => m[1].trim()))];
+}
+
+export type TemplateFill = {
+  text: string;
+  /** Blanks with no spoken value; they stay in the text as "[name]". */
+  unfilled: string[];
+  /** Values given for blanks the template doesn't have. Never dropped: show them as "Not placed". */
+  unknownValues: { blank: string; value: string }[];
+};
+
+/** Puts spoken values into a template's blanks. Unfilled blanks stay visible as [name]. */
+export function fillTemplate(body: string, values: { blank: string; value: string }[]): TemplateFill {
+  const byBlank = new Map<string, string>();
+  const known = new Set(templateBlanks(body).map(normBlank));
+  const unknownValues: { blank: string; value: string }[] = [];
+  for (const v of values) {
+    const key = normBlank(v.blank);
+    if (!v.value.trim()) continue;
+    if (known.has(key)) byBlank.set(key, v.value.trim());
+    else unknownValues.push(v);
+  }
+  const unfilled: string[] = [];
+  const text = body.replace(BLANK_RE, (whole, name: string) => {
+    const value = byBlank.get(normBlank(name));
+    if (value !== undefined) return value;
+    if (!unfilled.includes(name.trim())) unfilled.push(name.trim());
+    return `[${name.trim()}]`;
+  });
+  return { text, unfilled, unknownValues };
+}
+
+/** Small words a doctor says between a blank's name and its value. */
+const TEMPLATE_CONNECTORS = new Set([
+  "and", "is", "are", "the", "of", "a", "by", "in", "cm", "mm", "centimetre", "centimetres",
+  "centimeter", "centimeters", "millimetre", "millimetres", "comma", "full", "stop", "period",
+  "measuring", "measures", "x",
+]);
+
+/**
+ * Checks what the Splitter said about one template use against what was
+ * actually spoken during it:
+ *  - `invented`: words in a value that weren't in the spoken text;
+ *  - `leftover`: spoken words that are not the trigger, a blank's name,
+ *    a value or a connecting word. They were said but not used, so they
+ *    go to "Not placed".
+ */
+export function checkTemplateUse(
+  spoken: string,
+  triggerPhrases: string[],
+  blanks: string[],
+  values: { blank: string; value: string }[]
+): { invented: string[]; leftover: string | null } {
+  const said = new Map<string, number>();
+  for (const w of words(spoken)) said.set(normWord(w), (said.get(normWord(w)) ?? 0) + 1);
+  const take = (w: string) => {
+    const n = said.get(normWord(w)) ?? 0;
+    if (n === 0) return false;
+    said.set(normWord(w), n - 1);
+    return true;
+  };
+
+  const invented: string[] = [];
+  for (const v of values) for (const w of words(v.value)) if (!take(w)) invented.push(w);
+  const allowed = new Set(
+    [...triggerPhrases, ...blanks].flatMap((p) => words(p).map(normWord)).concat([...TEMPLATE_CONNECTORS])
+  );
+  for (const k of [...said.keys()]) if (allowed.has(k)) said.set(k, 0);
+
+  // Rebuild the leftover words in spoken order.
+  const left: string[] = [];
+  for (const w of words(spoken)) {
+    const k = normWord(w);
+    const n = said.get(k) ?? 0;
+    if (n > 0) { left.push(w); said.set(k, n - 1); }
+  }
+  return { invented, leftover: left.length ? left.join(" ") : null };
+}
+
+/* ------------------------------------------------------------------ */
 /* Quick self-test: run with `npx tsx reportChecks.ts`                  */
 /* ------------------------------------------------------------------ */
 
@@ -394,6 +493,8 @@ if (typeof require !== "undefined" && require.main === module) {
 
   console.log("GOOD:", JSON.stringify(runReportChecks(heard, good), null, 2));
   console.log("BAD:", JSON.stringify(runReportChecks(heard, bad), null, 2));
+  // Padding to match decimals must pass: expect true.
+  console.log("MATCH DECIMALS:", runReportChecks("two point five by two centimetres", "2.5 × 2.0 cm").ok);
 
   const dictation =
     "macroscopy gall bladder measuring seven centimetres pause recording resume recording " +
