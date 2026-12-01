@@ -257,6 +257,125 @@ export function runReportChecks(
 }
 
 /* ------------------------------------------------------------------ */
+/* Splitter guard: never drop dictated text                             */
+/* ------------------------------------------------------------------ */
+
+export type SectionKey =
+  | "clinical_details"
+  | "nature_of_specimen"
+  | "macroscopy"
+  | "microscopy"
+  | "diagnosis";
+
+/** Keep in sync with "Voice commands the AI must ignore" in histo-ai-prompts.md. */
+export const PAUSE_RESUME_PHRASES = [
+  "pause recording", "pause dictation", "pause the recording", "stop recording for now",
+  "resume recording", "resume dictation", "continue recording", "start recording again",
+];
+
+/** Keep in sync with "Voice commands the AI must ignore" in histo-ai-prompts.md. */
+export const SECTION_HEADINGS: Record<SectionKey, string[]> = {
+  clinical_details: ["clinical details", "clinical history", "history"],
+  nature_of_specimen: ["nature of specimen", "specimen", "specimen type"],
+  macroscopy: ["macroscopy", "macroscopic", "macroscopic examination", "gross", "gross description"],
+  microscopy: ["microscopy", "microscopic", "microscopic examination", "micro"],
+  diagnosis: ["diagnosis", "final diagnosis", "impression"],
+};
+
+export type UnassignedItem = { text: string; reason: string };
+
+export type SplitResult = {
+  sections: Partial<Record<SectionKey, string>>;
+  unassigned: UnassignedItem[];
+  commands_removed: string[];
+};
+
+export type SplitGuardResult = SplitResult & {
+  /** Words the Splitter put in a section that were never said. Mark those sections Needs review. */
+  inventedWords: Partial<Record<SectionKey, string[]>>;
+};
+
+const normWord = (w: string) => w.toLowerCase().replace(/[^a-z0-9.]/g, "").replace(/^\.+|\.+$/g, "");
+const words = (text: string) => text.split(/\s+/).filter((w) => normWord(w) !== "");
+const normPhrase = (text: string) => words(text).map(normWord).join(" ");
+
+const HEADING_LEADS = new Set(["next", "section", "go", "to", "now", "the"]);
+const ALL_HEADINGS = new Set(Object.values(SECTION_HEADINGS).flat());
+const ALL_PAUSE_RESUME = new Set(PAUSE_RESUME_PHRASES);
+
+/** Is this a command the Splitter is allowed to remove? */
+function isAllowedCommand(phrase: string): boolean {
+  const p = normPhrase(phrase);
+  if (ALL_PAUSE_RESUME.has(p)) return true;
+  const parts = p.split(" ");
+  while (parts.length > 1 && HEADING_LEADS.has(parts[0])) parts.shift();
+  return ALL_HEADINGS.has(parts.join(" "));
+}
+
+/**
+ * Checks the Splitter's output against the transcript so no dictated text
+ * is ever lost:
+ *  - any transcript word the Splitter didn't place anywhere is added to
+ *    `unassigned` (reason "missed by splitter"), keeping runs of
+ *    consecutive missed words together, in the order they were said;
+ *  - a `commands_removed` entry that isn't a real command is moved to
+ *    `unassigned` (reason "not a recognised command");
+ *  - words placed in a section that were never said are listed in
+ *    `inventedWords`.
+ *
+ * Word matching ignores order, case and punctuation, so it can't tell
+ * which of two identical words was placed. That's fine for its purpose:
+ * making sure every word is accounted for.
+ */
+export function recoverUnplacedText(transcript: string, split: SplitResult): SplitGuardResult {
+  const unassigned: UnassignedItem[] = [...(split.unassigned ?? [])];
+  const commands: string[] = [];
+  for (const c of split.commands_removed ?? []) {
+    if (isAllowedCommand(c)) commands.push(c);
+    else unassigned.push({ text: c, reason: "not a recognised command" });
+  }
+
+  // Count every word that was said.
+  const said = new Map<string, number>();
+  for (const w of words(transcript)) said.set(normWord(w), (said.get(normWord(w)) ?? 0) + 1);
+
+  // Take away what the Splitter placed; anything not in `said` was invented.
+  const inventedWords: Partial<Record<SectionKey, string[]>> = {};
+  const take = (w: string): boolean => {
+    const n = said.get(normWord(w)) ?? 0;
+    if (n === 0) return false;
+    said.set(normWord(w), n - 1);
+    return true;
+  };
+  for (const [key, text] of Object.entries(split.sections ?? {}) as [SectionKey, string][]) {
+    for (const w of words(text ?? "")) {
+      if (!take(w)) (inventedWords[key] ??= []).push(w);
+    }
+  }
+  for (const item of unassigned) for (const w of words(item.text)) take(w);
+  for (const c of commands) for (const w of words(c)) take(w);
+
+  // What's left in `said` was dropped. Rebuild it in spoken order, keeping
+  // the last occurrences of repeated words (the earlier ones were placed).
+  const tokens = words(transcript);
+  const missed = new Array<boolean>(tokens.length).fill(false);
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    const k = normWord(tokens[i]);
+    const n = said.get(k) ?? 0;
+    if (n > 0) { missed[i] = true; said.set(k, n - 1); }
+  }
+  let run: string[] = [];
+  const flush = () => {
+    if (run.length) unassigned.push({ text: run.join(" "), reason: "missed by splitter" });
+    run = [];
+  };
+  tokens.forEach((w, i) => (missed[i] ? run.push(w) : flush()));
+  flush();
+
+  return { sections: split.sections ?? {}, unassigned, commands_removed: commands, inventedWords };
+}
+
+/* ------------------------------------------------------------------ */
 /* Quick self-test: run with `npx tsx reportChecks.ts`                  */
 /* ------------------------------------------------------------------ */
 
@@ -275,4 +394,16 @@ if (typeof require !== "undefined" && require.main === module) {
 
   console.log("GOOD:", JSON.stringify(runReportChecks(heard, good), null, 2));
   console.log("BAD:", JSON.stringify(runReportChecks(heard, bad), null, 2));
+
+  const dictation =
+    "macroscopy gall bladder measuring seven centimetres pause recording resume recording " +
+    "microscopy no evidence of malignancy please call the clinician";
+  console.log("SPLIT:", JSON.stringify(recoverUnplacedText(dictation, {
+    sections: {
+      macroscopy: "gall bladder measuring seven centimetres",
+      microscopy: "no evidence of dysplasia",
+    },
+    unassigned: [],
+    commands_removed: ["macroscopy", "pause recording", "resume recording", "microscopy", "please call"],
+  }), null, 2));
 }
