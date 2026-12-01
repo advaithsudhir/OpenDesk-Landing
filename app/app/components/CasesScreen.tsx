@@ -1,0 +1,147 @@
+"use client";
+
+import Link from "next/link";
+import { useMemo, useState } from "react";
+import { dayKey, dayLabel, formatTime } from "@/lib/app/format";
+import styles from "../ui.module.css";
+import { ChevronRight, PlusIcon } from "./Icons";
+import NewCaseFlow from "./NewCaseFlow";
+
+export type CaseRow = {
+  id: string;
+  biopsy_no: string;
+  specimen_label: string | null;
+  status: string;
+  created_at: string;
+  filled: number;
+  sent_at: string | null;
+};
+
+const FILTERS = [
+  { key: "all", label: "All" },
+  { key: "pending_micro", label: "Pending" },
+  { key: "to_review", label: "To review" },
+  { key: "sent", label: "Sent" },
+] as const;
+type FilterKey = (typeof FILTERS)[number]["key"];
+
+function statusLine(c: CaseRow): { text: string; className: string } {
+  switch (c.status) {
+    case "sent":
+      return { text: c.sent_at ? `Sent ${formatTime(c.sent_at)}` : "Sent", className: styles.green };
+    case "to_review":
+      return { text: `To review · ${c.filled} of 5`, className: styles.blue };
+    case "pending_micro":
+      return { text: `Pending microscopy · ${c.filled} of 5`, className: styles.amber };
+    default:
+      return { text: `Draft · ${c.filled} of 5`, className: styles.amber };
+  }
+}
+
+export default function CasesScreen({
+  cases,
+  labId,
+  labName,
+  biopsyPattern,
+  loadFailed,
+}: {
+  cases: CaseRow[];
+  labId: string;
+  labName: string;
+  biopsyPattern: string | null;
+  loadFailed: boolean;
+}) {
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<FilterKey>("all");
+  const [newCase, setNewCase] = useState(false);
+
+  const groups = useMemo(() => {
+    const q = query.trim().toUpperCase().replace(/\s+/g, "");
+    const shown = cases.filter(
+      (c) =>
+        (filter === "all" || c.status === filter) &&
+        (!q || c.biopsy_no.toUpperCase().replace(/\s+/g, "").includes(q))
+    );
+    const byDay = new Map<string, CaseRow[]>();
+    for (const c of shown) {
+      const k = dayKey(c.created_at);
+      byDay.set(k, [...(byDay.get(k) ?? []), c]);
+    }
+    return [...byDay.values()];
+  }, [cases, query, filter]);
+
+  return (
+    <main className={styles.page}>
+      <div className={styles.topBar}>
+        <span className={styles.labName}>{labName}</span>
+        <button type="button" className={styles.iconButton} onClick={() => setNewCase(true)} aria-label="New case">
+          <PlusIcon />
+        </button>
+      </div>
+      <h1 className={styles.largeTitle}>Cases</h1>
+
+      <label htmlFor="case-search" className={styles.srOnly}>
+        Search by biopsy number
+      </label>
+      <input
+        id="case-search"
+        type="search"
+        className={styles.search}
+        placeholder="Search biopsy number"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        autoCapitalize="characters"
+        autoCorrect="off"
+        spellCheck={false}
+      />
+
+      <div className={styles.segmented} role="group" aria-label="Filter cases by status">
+        {FILTERS.map((f) => (
+          <button
+            key={f.key}
+            type="button"
+            className={`${styles.segment} ${filter === f.key ? styles.segmentActive : ""}`}
+            aria-pressed={filter === f.key}
+            onClick={() => setFilter(f.key)}
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
+
+      {loadFailed && <p className={styles.error}>The cases couldn&apos;t be loaded. Reload the page to try again.</p>}
+
+      {groups.length === 0 ? (
+        <p className={styles.empty}>
+          {cases.length === 0 ? "No cases yet. Tap + to dictate the first one." : "No cases match."}
+        </p>
+      ) : (
+        groups.map((rows) => (
+          <section key={dayKey(rows[0].created_at)} aria-label={dayLabel(rows[0].created_at)}>
+            <h2 className={styles.groupLabel}>{dayLabel(rows[0].created_at)}</h2>
+            <div className={styles.group}>
+              {rows.map((c) => {
+                const status = statusLine(c);
+                return (
+                  <Link key={c.id} href={`/app/cases/${c.id}`} className={styles.row}>
+                    <div className={styles.rowMain}>
+                      <div className={styles.rowTitle}>{c.biopsy_no}</div>
+                      {c.specimen_label && <div className={styles.rowSub}>{c.specimen_label}</div>}
+                      <div className={`${styles.rowStatus} ${status.className}`}>{status.text}</div>
+                    </div>
+                    <span className={styles.rowTime}>{formatTime(c.created_at)}</span>
+                    <span className={styles.chevron}>
+                      <ChevronRight />
+                    </span>
+                  </Link>
+                );
+              })}
+            </div>
+          </section>
+        ))
+      )}
+
+      {newCase && <NewCaseFlow labId={labId} biopsyPattern={biopsyPattern} onClose={() => setNewCase(false)} />}
+    </main>
+  );
+}

@@ -1,20 +1,10 @@
-import { paper, stone } from "../theme";
+import styles from "./ui.module.css";
 
 export default function Loading() {
   return (
-    <div
-      style={{
-        minHeight: "100vh",
-        background: paper,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        color: stone,
-        fontFamily: "'Public Sans', system-ui, sans-serif",
-        fontSize: 14,
-      }}
-    >
-      Loading…
+    <div className={styles.page} style={{ display: "flex", justifyContent: "center", paddingTop: "30vh" }} role="status">
+      <span className={styles.spinner} aria-hidden="true" />
+      <span className={styles.srOnly}>Loading</span>
     </div>
   );
 }

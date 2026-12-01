@@ -1,0 +1,60 @@
+"use server";
+
+// Settings changes, made with the logged-in user's session. The database
+// enforces who may change what (see 20261204000000_settings_guards.sql);
+// the role checks here only give a clearer message first.
+
+import { revalidatePath } from "next/cache";
+import { canEditContent, getAppContext } from "@/lib/app/context";
+
+export type ActionResult = { error: string | null };
+
+const ok = (): ActionResult => {
+  revalidatePath("/app/settings");
+  return { error: null };
+};
+
+export async function updateReportEmail(email: string): Promise<ActionResult> {
+  const { supabase, lab, role } = await getAppContext();
+  if (!lab) return { error: "You're not part of a lab." };
+  if (role !== "admin") return { error: "Only a lab admin can change the report email." };
+  const value = email.trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return { error: "That doesn't look like an email address." };
+  const { error } = await supabase.from("labs").update({ report_email: value }).eq("id", lab.id);
+  return error ? { error: "The report email couldn't be saved." } : ok();
+}
+
+export async function setMatchDecimals(on: boolean): Promise<ActionResult> {
+  const { supabase, lab, role } = await getAppContext();
+  if (!lab) return { error: "You're not part of a lab." };
+  if (role !== "admin") return { error: "Only a lab admin can change the number style." };
+  const { error } = await supabase.from("labs").update({ match_decimals: on }).eq("id", lab.id);
+  return error ? { error: "The number style couldn't be saved." } : ok();
+}
+
+async function changeGlossary(change: (terms: string[]) => string[]): Promise<ActionResult> {
+  const { supabase, lab, role } = await getAppContext();
+  if (!lab) return { error: "You're not part of a lab." };
+  if (!canEditContent(role)) return { error: "Only doctors and admins can change the glossary." };
+  // Read the current list fresh, so a change made meanwhile isn't lost.
+  const { data, error: readError } = await supabase.from("labs").select("glossary").eq("id", lab.id).single();
+  if (readError) return { error: "The glossary couldn't be read." };
+  const { error } = await supabase
+    .from("labs")
+    .update({ glossary: change((data.glossary as string[] | null) ?? []) })
+    .eq("id", lab.id);
+  return error ? { error: "The glossary couldn't be saved." } : ok();
+}
+
+export async function addGlossaryTerm(term: string): Promise<ActionResult> {
+  const value = term.trim().replace(/\s+/g, " ");
+  if (!value) return { error: "Type a word or phrase first." };
+  if (value.length > 100) return { error: "That's too long for a glossary term." };
+  return changeGlossary((terms) =>
+    terms.some((t) => t.toLowerCase() === value.toLowerCase()) ? terms : [...terms, value]
+  );
+}
+
+export async function removeGlossaryTerm(term: string): Promise<ActionResult> {
+  return changeGlossary((terms) => terms.filter((t) => t !== term));
+}

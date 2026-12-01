@@ -415,6 +415,7 @@ caseous necrosis
 osteomyelitis
 acute on chronic
 cholecystitis
+cholelithiasis
 cholesterolosis
 appendicitis
 leiomyoma

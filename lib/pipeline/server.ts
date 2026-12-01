@@ -80,7 +80,7 @@ export async function readAudio(form: FormData): Promise<{ bytes: Uint8Array; mi
   const file = form.get("audio");
   if (!(file instanceof Blob) || file.size === 0) throw new HttpError(400, "Send the recording as the 'audio' field.");
   if (file.size > 25 * 1024 * 1024) throw new HttpError(413, "The recording is too large (25 MB at most).");
-  return { bytes: new Uint8Array(await file.arrayBuffer()), mimeType: file.type || "application/octet-stream" };
+  return { bytes: new Uint8Array(await file.arrayBuffer()), mimeType: file.type.split(";")[0].trim() || "application/octet-stream" };
 }
 
 export function parseSectionKey(v: unknown): SectionKey | null {
