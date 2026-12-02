@@ -32,6 +32,29 @@ export async function setMatchDecimals(on: boolean): Promise<ActionResult> {
   return error ? { error: "The number style couldn't be saved." } : ok();
 }
 
+const SECTION_KEYS = ["clinical_details", "nature_of_specimen", "macroscopy", "microscopy", "diagnosis"] as const;
+
+/** Saves the lab's own heading words. `words`: comma-separated text per section. Admin only. */
+export async function setHeadingWords(words: Record<string, string>): Promise<ActionResult> {
+  const { supabase, lab, role } = await getAppContext();
+  if (!lab) return { error: "You're not part of a lab." };
+  if (role !== "admin") return { error: "Only a lab admin can change the heading words." };
+  const value: Record<string, string[]> = {};
+  for (const key of SECTION_KEYS) {
+    const list = [
+      ...new Set(
+        (words[key] ?? "")
+          .split(",")
+          .map((w) => w.trim().toLowerCase().replace(/\s+/g, " "))
+          .filter((w) => w && w.length <= 40)
+      ),
+    ].slice(0, 20);
+    if (list.length) value[key] = list;
+  }
+  const { error } = await supabase.from("labs").update({ heading_words: value }).eq("id", lab.id);
+  return error ? { error: "The heading words couldn't be saved." } : ok();
+}
+
 async function changeGlossary(change: (terms: string[]) => string[]): Promise<ActionResult> {
   const { supabase, lab, role } = await getAppContext();
   if (!lab) return { error: "You're not part of a lab." };

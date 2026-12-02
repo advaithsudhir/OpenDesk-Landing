@@ -24,18 +24,27 @@ const sortedTemplates = (lab: LabContext) =>
 
 export function splitterLabContext(lab: LabContext): string {
   const templates = sortedTemplates(lab);
-  if (!templates.length) return "TEMPLATES: none";
-  return [
-    "TEMPLATES:",
-    ...templates.map((t) =>
-      [
-        `- name: ${t.name}`,
-        `  section: ${t.section_key}`,
-        `  phrases: ${t.trigger_phrases.map((p) => `"${p}"`).join(", ")}`,
-        `  blanks: ${templateBlanks(t.body).join(", ") || "none"}`,
+  const templateBlock = templates.length
+    ? [
+        "TEMPLATES:",
+        ...templates.map((t) =>
+          [
+            `- name: ${t.name}`,
+            `  section: ${t.section_key}`,
+            `  phrases: ${t.trigger_phrases.map((p) => `"${p}"`).join(", ")}`,
+            `  blanks: ${templateBlanks(t.body).join(", ") || "none"}`,
+          ].join("\n")
+        ),
       ].join("\n")
-    ),
-  ].join("\n");
+    : "TEMPLATES: none";
+
+  const headingLines = SECTION_KEYS.flatMap((key) => {
+    const ws = [...new Set((lab.headingWords[key] ?? []).map((w) => w.trim().toLowerCase()).filter(Boolean))].sort();
+    return ws.length ? [`- ${key}: ${ws.map((w) => `"${w}"`).join(", ")}`] : [];
+  });
+  const headingBlock = headingLines.length ? ["LAB HEADING WORDS:", ...headingLines].join("\n") : "LAB HEADING WORDS: none";
+
+  return `${templateBlock}\n\n${headingBlock}`;
 }
 
 export function splitterUserMessage(currentSection: SectionKey | null, transcript: string): string {
@@ -51,8 +60,20 @@ export const SplitterSchema = z.object({
       values: z.array(z.object({ blank: z.string(), value: z.string() })),
     })
   ),
-  sections: z.array(z.object({ section_key: z.enum(SECTION_KEYS), text: z.string() })),
-  unassigned: z.array(z.object({ text: z.string(), reason: z.string() })),
+  sections: z.array(
+    z.object({
+      section_key: z.enum(SECTION_KEYS),
+      text: z.string(),
+      placed_by: z.enum(["heading", "current_section", "meaning"]),
+    })
+  ),
+  unassigned: z.array(
+    z.object({
+      text: z.string(),
+      reason: z.enum(["could_be_several", "no_section_named"]),
+      candidates: z.array(z.enum(SECTION_KEYS)),
+    })
+  ),
   commands_removed: z.array(z.string()),
 });
 export type SplitterOutput = z.infer<typeof SplitterSchema>;

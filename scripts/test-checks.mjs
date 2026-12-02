@@ -4,7 +4,15 @@
 //   npm run test:checks
 
 import assert from "node:assert/strict";
-import { checkTemplateUse, fillTemplate, isFillerOnly, recoverUnplacedText, runReportChecks } from "../reportChecks.ts";
+import {
+  checkTemplateUse,
+  fillTemplate,
+  isFillerOnly,
+  likelySectionFor,
+  normaliseDimensions,
+  recoverUnplacedText,
+  runReportChecks,
+} from "../reportChecks.ts";
 import { findBiopsyNumber, isBiopsyLeadOnly, removeWordSequence, spokenToId } from "../lib/pipeline/biopsy.ts";
 import { cleanSpecimenLabel, labelIsAutomatic, specimenLabelFrom } from "../lib/pipeline/specimen.ts";
 import { ANATOMY_TERMS, buildSttTerms, estimateTokens, MAX_TERM_TOKENS, MAX_TERMS } from "../lib/pipeline/sttTerms.ts";
@@ -84,6 +92,69 @@ test("'seven by three centimetres' -> '7 × 3 cm' passes", () => assert.equal(ru
 test("'two point five by two' -> '2.5 × 2.0 cm' passes", () => assert.equal(runReportChecks("two point five by two centimetres", "2.5 × 2.0 cm").ok, true));
 test("'seven by three' -> '7 × 4 cm' fails", () => assert.equal(runReportChecks("seven by three centimetres", "7 × 4 cm").ok, false));
 
+console.log("3. 'into' between numbers means × (code number checks)");
+test("'1.5 into one into one centimeter' -> '1.5 × 1.0 × 1.0 cm' passes", () =>
+  assert.equal(runReportChecks("1.5 into one into one centimeter", "1.5 × 1.0 × 1.0 cm").ok, true));
+test("'1.5 into one into one' -> '1.5 × 1.0 × 2.0 cm' fails", () =>
+  assert.equal(runReportChecks("1.5 into one into one centimeter", "1.5 × 1.0 × 2.0 cm").ok, false));
+test("'2 x 3 cms' and '2 by 3' -> '2 × 3 cm' pass", () => {
+  assert.equal(runReportChecks("2 x 3 cms", "2 × 3 cm").ok, true);
+  assert.equal(runReportChecks("two by three centimetres", "2 × 3 cm").ok, true);
+});
+test("normaliseDimensions: only between numbers", () => {
+  assert.equal(normaliseDimensions("1.5 into 1 into 1 cm"), "1.5 × 1 × 1 cm");
+  assert.equal(normaliseDimensions("infiltrating into the dermis"), "infiltrating into the dermis");
+});
+
+console.log("Heading words");
+const splitWith = (commands, extra = []) =>
+  recoverUnplacedText(commands.join(" ") + " text", { sections: { macroscopy: "text" }, unassigned: [], commands_removed: commands }, [], extra);
+test("new label headings are accepted: gross examination, histology, opinion, conclusion, complaint, sample", () => {
+  const r = splitWith(["Gross examination", "Histology", "Opinion", "Conclusion", "Complaint", "Sample"]);
+  assert.equal(r.unassigned.length, 0, JSON.stringify(r.unassigned));
+});
+test("sentence-start headings ('Sections show') may not be removed: they go back to Not placed", () => {
+  const r = splitWith(["Sections show"]);
+  assert.deepEqual(r.unassigned.map((u) => u.text), ["Sections show"]);
+});
+test("a lab's own heading words are accepted", () => {
+  assert.equal(splitWith(["Grossing notes"]).unassigned.length, 1);
+  assert.equal(splitWith(["Grossing notes"], ["grossing notes"]).unassigned.length, 0);
+});
+
+console.log("4. No duplicate 'Not placed' text");
+test("false start: 'skin with underlying skin with underlying soft tissue' adds nothing extra", () => {
+  const r = recoverUnplacedText("macroscopy skin with underlying skin with underlying soft tissue measuring 1.5 cm", {
+    sections: {},
+    unassigned: [{ text: "skin with underlying soft tissue measuring 1.5 cm", reason: "no section name said" }],
+    commands_removed: ["macroscopy"],
+  });
+  assert.deepEqual(r.unassigned.map((u) => u.text), ["skin with underlying soft tissue measuring 1.5 cm"]);
+});
+test("words already inside a Not placed item are not added again", () => {
+  const r = recoverUnplacedText("skin with underlying fat. cut section grey. skin with underlying", {
+    sections: { macroscopy: "cut section grey." },
+    unassigned: [{ text: "skin with underlying fat.", reason: "no section name said" }],
+    commands_removed: [],
+  });
+  assert.equal(r.unassigned.length, 1, JSON.stringify(r.unassigned));
+});
+test("but a phrase said twice far apart is still recovered if one copy was dropped", () => {
+  const r = recoverUnplacedText("Microscopy no evidence of malignancy. Diagnosis no evidence of malignancy.", {
+    sections: { microscopy: "no evidence of malignancy." },
+    unassigned: [],
+    commands_removed: ["Microscopy", "Diagnosis"],
+  });
+  assert.deepEqual(r.unassigned.map((u) => u.text), ["no evidence of malignancy."]);
+});
+
+console.log("5. Likely section for 'Not placed' text");
+test("the section holding the words said just before it", () => {
+  const t = "Macroscopy skin with soft tissue measuring 2 cm. grey white. Microscopy sections show dermis";
+  const sections = { macroscopy: "skin with soft tissue measuring 2 cm.", microscopy: "sections show dermis" };
+  assert.equal(likelySectionFor(t, "grey white.", sections), "macroscopy");
+});
+
 console.log("5. No filler in 'Not placed'");
 test("filler only: 'with', 'and the', 'um,', 'of.'", () => {
   for (const t of ["with", "and the", "um,", "of.", "  a  "]) assert.equal(isFillerOnly(t), true, t);
@@ -116,7 +187,7 @@ test("Splitter guard puts dropped words in 'Not placed'", () => {
     unassigned: [],
     commands_removed: ["macroscopy"],
   });
-  assert.deepEqual(r.unassigned, [{ text: "cholelithiasis", reason: "missed by splitter" }]);
+  assert.deepEqual(r.unassigned, [{ text: "cholelithiasis", reason: "left out when splitting" }]);
 });
 test("template fill keeps unfilled blanks visible", () => {
   const f = fillTemplate("Measuring [length] × [width] cm. Serosa is [serosa].", [

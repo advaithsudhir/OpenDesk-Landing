@@ -23,6 +23,7 @@ export default async function SettingsPage() {
           report_email: lab.report_email,
           match_decimals: lab.match_decimals,
           glossary: [...lab.glossary].sort((a, b) => a.localeCompare(b)),
+          heading_words: lab.heading_words,
         }}
         members={(members ?? []).map((m) => ({
           id: m.user_id,

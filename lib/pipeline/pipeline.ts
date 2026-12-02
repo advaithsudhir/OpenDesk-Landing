@@ -9,6 +9,7 @@ import {
   checkTemplateUse,
   fillTemplate,
   isFillerOnly,
+  likelySectionFor,
   recoverUnplacedText,
   runReportChecks,
   templateBlanks,
@@ -62,6 +63,21 @@ export type PipelineInput = {
 };
 
 const wordCount = (s: string) => s.split(/\s+/).filter(Boolean).length;
+
+/** Section names as the doctor reads them in "Not placed" reasons. */
+const SECTION_NAMES: Record<SectionKey, string> = {
+  clinical_details: "clinical details",
+  nature_of_specimen: "nature of specimen",
+  macroscopy: "macroscopy",
+  microscopy: "microscopy",
+  diagnosis: "diagnosis",
+};
+const orList = (xs: string[]) => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} or ${xs.at(-1)}`);
+const asSectionKey = (s: string | null | undefined): SectionKey | null =>
+  (SECTION_KEYS as readonly string[]).includes(s ?? "") ? (s as SectionKey) : null;
+
+/** The gentle flag for text the Splitter placed by meaning: underlines the section's first few words. */
+export const PLACED_BY_MEANING = "placed by meaning, please check";
 const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
 const joinText = (...parts: (string | undefined)[]) =>
   parts.map((p) => p?.trim()).filter(Boolean).join(" ");
@@ -113,6 +129,8 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
   const heard = new Map<SectionKey, string>();
   let biopsy: PipelineResult["biopsy"] = { spoken: null, number: null, suggested: false };
   let splitterDebug: unknown = null;
+  /** Sections that got text the Splitter placed by meaning (no heading said). */
+  const meaningPlaced = new Set<SectionKey>();
 
   /* 1. Splitter, or straight into one section ----------------------- */
 
@@ -165,7 +183,11 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
 
       const use = checkTemplateUse(used.spoken, def.trigger_phrases, templateBlanks(def.body), used.values);
       if (use.leftover) {
-        extraUnassigned.push({ text: use.leftover, reason: `said with template "${def.name}" but not used` });
+        extraUnassigned.push({
+          text: use.leftover,
+          reason: `said with template "${def.name}" but not used`,
+          likely_section: key,
+        });
       }
       if (use.invented.length) {
         addIssue(key, {
@@ -178,7 +200,11 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
 
       const fill = fillTemplate(def.body, used.values);
       for (const v of fill.unknownValues) {
-        extraUnassigned.push({ text: `${v.blank} ${v.value}`, reason: `template "${def.name}" has no blank "${v.blank}"` });
+        extraUnassigned.push({
+          text: `${v.blank} ${v.value}`,
+          reason: `template "${def.name}" has no blank "${v.blank}"`,
+          likely_section: key,
+        });
       }
       if (fill.unfilled.length) {
         addIssue(key, {
@@ -194,11 +220,24 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
 
     // Sections, then make sure nothing was dropped or invented.
     const sections: SplitResult["sections"] = {};
-    for (const s of data.sections) sections[s.section_key] = joinText(sections[s.section_key], s.text);
+    for (const s of data.sections) {
+      sections[s.section_key] = joinText(sections[s.section_key], s.text);
+      if (s.placed_by === "meaning" && s.text.trim()) meaningPlaced.add(s.section_key);
+    }
+    // The Splitter's own "unassigned", with reasons in plain words.
+    const splitterUnassigned: UnassignedItem[] = data.unassigned.map((u) => {
+      const candidates = [...new Set(u.candidates)];
+      const reason =
+        u.reason === "could_be_several" && candidates.length >= 2
+          ? `could be ${orList(candidates.map((c) => SECTION_NAMES[c]))}`
+          : "no section name said";
+      return { text: u.text, reason, likely_section: candidates[0] ?? null };
+    });
     const guard = recoverUnplacedText(
       transcript,
-      { sections, unassigned: [...data.unassigned, ...extraUnassigned], commands_removed: data.commands_removed },
-      alsoPlaced
+      { sections, unassigned: [...splitterUnassigned, ...extraUnassigned], commands_removed: data.commands_removed },
+      alsoPlaced,
+      Object.values(lab.headingWords).flat().filter((w): w is string => typeof w === "string")
     );
     unassigned.push(...guard.unassigned);
     for (const [key, invented] of Object.entries(guard.inventedWords) as [SectionKey, string[]][]) {
@@ -237,6 +276,9 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
     if (biopsy.number) {
       for (let i = unassigned.length - 1; i >= 0; i--) if (isBiopsyLeadOnly(unassigned[i].text)) unassigned.splice(i, 1);
     }
+
+    // A likely section for each "Not placed" item, to pre-select in "Move to…".
+    for (const u of unassigned) u.likely_section ??= likelySectionFor(transcript, u.text, guard.sections);
 
     for (const key of SECTION_KEYS) {
       const raw = joinText(templateText.get(key), guard.sections[key]);
@@ -308,7 +350,13 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
     if (c) {
       text = c.text;
       for (const m of c.misplaced) {
-        if (m.text.trim()) unassigned.push({ text: m.text, reason: `misplaced from ${key}: likely ${m.likely_section}` });
+        if (!m.text.trim()) continue;
+        const likely = asSectionKey(m.likely_section);
+        unassigned.push({
+          text: m.text,
+          reason: likely ? `seems to belong in ${SECTION_NAMES[likely]}` : `said in ${SECTION_NAMES[key]}, but seems to belong elsewhere`,
+          likely_section: likely,
+        });
       }
       const code = runReportChecks(ci.rawText, text, before);
       for (const i of code.issues) addIssue(key, { source: "code", type: i.type, message: i.message, detail: i.detail });
@@ -327,7 +375,13 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
       expected_text: existing(key),
       raw_transcript: heard.get(key) ?? ci.rawText,
       text,
-      ai_flags: c?.flags ?? [],
+      ai_flags: [
+        ...(c?.flags ?? []),
+        // Gentle flag (underlined, not Needs review) on the first few words.
+        ...(c && meaningPlaced.has(key) && text.trim()
+          ? [{ text: text.trim().match(/^\S+(?:\s+\S+){0,3}/)![0], reason: PLACED_BY_MEANING }]
+          : []),
+      ],
       check_issues: [],
       needs_review: false,
     });

@@ -15,7 +15,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createClient } from "@supabase/supabase-js";
-import { runPipeline } from "../lib/pipeline/pipeline.ts";
+import { PLACED_BY_MEANING, runPipeline } from "../lib/pipeline/pipeline.ts";
 import { CHECKER_SYSTEM, CLEANER_SYSTEM, SPLITTER_SYSTEM } from "../lib/pipeline/systemPrompts.ts";
 import { matchesPattern } from "../lib/pipeline/biopsy.ts";
 import { ANATOMY_TERMS, buildSttTerms } from "../lib/pipeline/sttTerms.ts";
@@ -24,6 +24,7 @@ import { ANATOMY_TERMS, buildSttTerms } from "../lib/pipeline/sttTerms.ts";
 const section = (r, key) => r.sections.find((s) => s.section_key === key);
 const text = (r, key) => section(r, key)?.text ?? "";
 const issuesOf = (r, key) => section(r, key)?.check_issues ?? [];
+const flagged = (r, key) => !!section(r, key)?.ai_flags.some((f) => f.reason === PLACED_BY_MEANING);
 
 const CASES = [
   {
@@ -80,8 +81,50 @@ const CASES = [
       ];
     },
   },
+  {
+    // Case 4: a real dictation. Paste the exact "Heard" text from the app
+    // below (replacing null) after the next dictation.
+    name: "real dictation (psoriasis skin biopsy)",
+    transcript: null,
+    checks: (r) => [
+      ["clinical details: 'Psoriasis.'", text(r, "clinical_details").trim() === "Psoriasis."],
+      ["nature of specimen: 'Skin biopsy.'", text(r, "nature_of_specimen").trim() === "Skin biopsy."],
+      [
+        "macroscopy: 'Skin with underlying soft tissue measuring 1.5 × 1.0 × 1.0 cm. Cut section …'",
+        /^Skin with underlying soft tissue measuring 1\.5 × 1\.0 × 1\.0 cm\. Cut section/.test(text(r, "macroscopy").trim()),
+      ],
+      ["nothing in Not placed", r.unassigned.length === 0],
+    ],
+  },
+  {
+    // Case 5: made up, using common Indian dictation habits: few headings,
+    // "into" for ×, "centimeter", "C S", "Sections show", "Impression".
+    name: "synthetic: Indian dictation habits",
+    transcript:
+      "Biopsy B twenty-seven thirty slash twenty-six. Known case of psoriasis with itchy scaly plaques for two years. " +
+      "Received skin biopsy. Skin with underlying soft tissue measuring 1.5 into one into one centimeter. C S grey white. " +
+      "Sections show epidermis with parakeratosis and regular acanthosis. Dermis shows perivascular lymphocytic infiltrate. " +
+      "Impression psoriasiform dermatitis consistent with psoriasis.",
+    checks: (r) => [
+      ["biopsy number B2730/26", r.biopsy.number === "B2730/26"],
+      [
+        "clinical details placed by meaning: has psoriasis, gently flagged",
+        /psoriasis/i.test(text(r, "clinical_details")) && flagged(r, "clinical_details"),
+      ],
+      ["nature of specimen: 'Skin biopsy.'", text(r, "nature_of_specimen").trim() === "Skin biopsy."],
+      [
+        "macroscopy: 1.5 × 1.0 × 1.0 cm (no 'into', no 'centimeter')",
+        /1\.5 × 1\.0 × 1\.0 cm/.test(text(r, "macroscopy")) && !/into|centimet/i.test(text(r, "macroscopy")),
+      ],
+      ["macroscopy: 'C S grey white' -> 'Cut section grey-white'", /cut section grey-white/i.test(text(r, "macroscopy"))],
+      ["macroscopy placed by meaning, gently flagged", flagged(r, "macroscopy")],
+      ["microscopy keeps 'Sections show'", /^Sections show/.test(text(r, "microscopy").trim())],
+      ["diagnosis: psoriasiform dermatitis", /psoriasiform dermatitis/i.test(text(r, "diagnosis"))],
+      ["the meaning flag is not Needs review", r.sections.every((s) => !s.needs_review)],
+      ["nothing in Not placed", r.unassigned.length === 0],
+    ],
+  },
 ];
-
 // USD per million tokens (cache write = 5-minute TTL). Check
 // https://claude.com/pricing before relying on these.
 const PRICES = {
@@ -132,7 +175,7 @@ async function loadLab() {
         `Lab: DAD Lab from the database (${lab.glossary?.length ?? 0} glossary terms, ${templates.length} templates, ` +
           `match_decimals: ${"match_decimals" in lab ? matchDecimals : "not set yet (run the 20261203 migration), using true"})\n`
       );
-      return { labId: lab.id, glossary: lab.glossary ?? [], templates, biopsyPattern: lab.biopsy_pattern, matchDecimals };
+      return { labId: lab.id, glossary: lab.glossary ?? [], templates, biopsyPattern: lab.biopsy_pattern, matchDecimals, headingWords: lab.heading_words ?? {} };
     }
   }
   console.log("Lab: database not available (or migration not run yet) — using the starter glossary and example templates\n");
@@ -158,6 +201,7 @@ async function loadLab() {
     ],
     biopsyPattern: "^B\\d{3,5}/\\d{2}$",
     matchDecimals: true,
+    headingWords: {},
   };
 }
 
@@ -184,7 +228,14 @@ console.log(
   `Speech keyterms for this lab: ${keyterms.length} (${keyterms.filter((t) => ANATOMY_TERMS.includes(t)).length} built-in anatomy words fit)\n`
 );
 
-for (const [i, { transcript, checks }] of CASES.entries()) {
+const pending = [];
+for (const [i, { name, transcript, checks }] of CASES.entries()) {
+  if (!transcript) {
+    line("═");
+    console.log(`CASE ${i + 1}${name ? ` (${name})` : ""}: WAITING FOR TRANSCRIPT — paste the real "Heard" text into scripts/test-pipeline.mjs`);
+    pending.push(i + 1);
+    continue;
+  }
   line("═");
   console.log(`CASE ${i + 1}\n${transcript}`);
   line("═");
@@ -252,5 +303,6 @@ if (totals.length) {
   );
 }
 
+if (pending.length) console.log(`\nWaiting for transcript: case ${pending.join(", ")} (not run, not counted as failed).`);
 console.log(failures.length ? `\n${failures.length} check(s) failed:\n  ${failures.join("\n  ")}` : "\nAll checks passed.");
 if (failures.length) process.exitCode = 1;

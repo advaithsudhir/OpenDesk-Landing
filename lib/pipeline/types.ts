@@ -28,6 +28,8 @@ export type LabContext = {
   biopsyPattern: string | null;
   /** labs.match_decimals: "2.5 × 2.0 cm" (true) or "2.5 × 2 cm" (false). */
   matchDecimals: boolean;
+  /** labs.heading_words: the lab's own heading words, added to the built-in ones. */
+  headingWords: Partial<Record<SectionKey, string[]>>;
 };
 
 export type UsageStep = "transcription" | "splitter" | "cleaner" | "checker";

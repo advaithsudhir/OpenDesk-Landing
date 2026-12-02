@@ -11,6 +11,8 @@ export type Lab = {
   biopsy_pattern: string | null;
   match_decimals: boolean;
   glossary: string[];
+  /** The lab's own section heading words, e.g. { macroscopy: ["grossing notes"] }. */
+  heading_words: Record<string, string[]>;
 };
 
 /**
@@ -42,7 +44,14 @@ export const getAppContext = cache(async () => {
   return {
     supabase,
     user,
-    lab: first ? { ...first.lab, match_decimals: first.lab.match_decimals ?? true, glossary: first.lab.glossary ?? [] } : null,
+    lab: first
+      ? {
+          ...first.lab,
+          match_decimals: first.lab.match_decimals ?? true,
+          glossary: first.lab.glossary ?? [],
+          heading_words: first.lab.heading_words ?? {},
+        }
+      : null,
     role: first?.role ?? null,
   };
 });

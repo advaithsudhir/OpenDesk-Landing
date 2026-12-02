@@ -5,10 +5,13 @@ import { logout } from "../actions";
 import {
   addGlossaryTerm,
   removeGlossaryTerm,
+  setHeadingWords,
   setMatchDecimals,
   updateReportEmail,
   type ActionResult,
 } from "../settings/actions";
+import { SECTION_HEADINGS, SENTENCE_HEADINGS } from "@/reportChecks";
+import { SECTION_LABELS, SECTION_ORDER } from "@/lib/app/format";
 import styles from "../ui.module.css";
 
 const ROLE_LABELS: Record<string, string> = { admin: "Admin", doctor: "Doctor", staff: "Staff" };
@@ -20,7 +23,13 @@ export default function SettingsScreen({
   canEditGlossary,
   email,
 }: {
-  lab: { name: string; report_email: string; match_decimals: boolean; glossary: string[] };
+  lab: {
+    name: string;
+    report_email: string;
+    match_decimals: boolean;
+    glossary: string[];
+    heading_words: Record<string, string[]>;
+  };
   members: { id: string; name: string; role: string; isYou: boolean }[];
   isAdmin: boolean;
   canEditGlossary: boolean;
@@ -31,6 +40,9 @@ export default function SettingsScreen({
   const [saved, setSaved] = useState<string | null>(null);
   const [reportEmail, setReportEmail] = useState(lab.report_email);
   const [newTerm, setNewTerm] = useState("");
+  const initialHeadings = Object.fromEntries(SECTION_ORDER.map((k) => [k, (lab.heading_words[k] ?? []).join(", ")]));
+  const [headings, setHeadings] = useState<Record<string, string>>(initialHeadings);
+  const headingsChanged = SECTION_ORDER.some((k) => headings[k] !== initialHeadings[k]);
 
   const run = (action: () => Promise<ActionResult>, done?: string, after?: () => void) =>
     startTransition(async () => {
@@ -173,6 +185,49 @@ export default function SettingsScreen({
       <p className={styles.groupFooter}>
         Words the speech-to-text listens for and the spellings the report uses.
         {!canEditGlossary && " Only doctors and admins can change it."}
+      </p>
+
+      <h2 className={styles.groupLabel}>Section heading words</h2>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          run(() => setHeadingWords(headings), "Heading words saved.");
+        }}
+      >
+        <div className={styles.group}>
+          {SECTION_ORDER.map((key) => {
+            const builtIn = [...SECTION_HEADINGS[key], ...SENTENCE_HEADINGS[key]];
+            return (
+              <div key={key} className={styles.fieldBlock}>
+                <label htmlFor={`headings-${key}`} className={styles.fieldBlockLabel}>
+                  {SECTION_LABELS[key]}
+                </label>
+                <input
+                  id={`headings-${key}`}
+                  className={styles.fieldBlockInput}
+                  value={headings[key]}
+                  onChange={(e) => setHeadings((h) => ({ ...h, [key]: e.target.value }))}
+                  placeholder={isAdmin ? "Your lab's own words, comma-separated" : "None added"}
+                  disabled={!isAdmin || pending}
+                  autoCapitalize="off"
+                  aria-describedby={`headings-${key}-builtin`}
+                />
+                <p id={`headings-${key}-builtin`} className={styles.hint}>
+                  Always understood: {builtIn.map((w) => `“${w}”`).join(", ")}
+                </p>
+              </div>
+            );
+          })}
+        </div>
+        {isAdmin && headingsChanged && (
+          <button type="submit" className={`${styles.button} ${styles.buttonBlock}`} style={{ marginTop: 12 }} disabled={pending}>
+            Save heading words
+          </button>
+        )}
+      </form>
+      <p className={styles.groupFooter}>
+        Words the doctor says to start a section, added to the ones always understood.
+        {!isAdmin && " Only a lab admin can change them."}
       </p>
 
       <h2 className={styles.groupLabel}>Members</h2>

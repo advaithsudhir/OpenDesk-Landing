@@ -55,7 +55,8 @@ export async function roleIn(supabase: SupabaseClient, labId: string, userId: st
 
 export async function loadLabContext(supabase: SupabaseClient, labId: string): Promise<LabContext> {
   const [lab, templates] = await Promise.all([
-    supabase.from("labs").select("glossary, biopsy_pattern, match_decimals").eq("id", labId).single(),
+    // "*" so this keeps working before the heading_words migration is run.
+    supabase.from("labs").select("*").eq("id", labId).single(),
     supabase
       .from("section_templates")
       .select("id, name, trigger_phrases, section_key, body")
@@ -69,6 +70,7 @@ export async function loadLabContext(supabase: SupabaseClient, labId: string): P
     templates: templates.data ?? [],
     biopsyPattern: (lab.data.biopsy_pattern as string | null) ?? null,
     matchDecimals: (lab.data.match_decimals as boolean | null) ?? true,
+    headingWords: (lab.data.heading_words as LabContext["headingWords"] | null) ?? {},
   };
 }
 

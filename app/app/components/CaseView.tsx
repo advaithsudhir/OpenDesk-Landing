@@ -21,7 +21,14 @@ export type CaseSection = {
   last_edited_at: string | null;
 };
 
-export type UnplacedItem = { id: string; text: string; reason: string; created_at: string };
+export type UnplacedItem = {
+  id: string;
+  text: string;
+  reason: string;
+  created_at: string;
+  /** Pre-selected in "Move to…". */
+  likely_section?: SectionKey | null;
+};
 
 type CaseInfo = {
   id: string;
@@ -69,6 +76,8 @@ export default function CaseView({
   const [notice, setNotice] = useState<string | null>(null);
   const [openFlag, setOpenFlag] = useState<{ key: SectionKey; index: number } | null>(null);
   const [moveTo, setMoveTo] = useState<Record<string, SectionKey>>({});
+  // The likely section is pre-selected, so moving is one tap.
+  const moveTarget = (item: UnplacedItem): SectionKey | null => moveTo[item.id] ?? item.likely_section ?? null;
 
   const byKey = new Map(sections.map((s) => [s.section_key, s]));
   const filled = sections.filter((s) => s.text.trim()).length;
@@ -155,7 +164,7 @@ export default function CaseView({
   /* ---------- Not placed ---------- */
 
   const moveItem = async (item: UnplacedItem) => {
-    const key = moveTo[item.id];
+    const key = moveTarget(item);
     if (!key) return;
     setProcessing({ title: SECTION_LABELS[key], splitting: false });
     setError(null);
@@ -286,7 +295,7 @@ export default function CaseView({
                     <select
                       id={`move-${item.id}`}
                       className={styles.select}
-                      value={moveTo[item.id] ?? ""}
+                      value={moveTarget(item) ?? ""}
                       onChange={(e) => setMoveTo((m) => ({ ...m, [item.id]: e.target.value as SectionKey }))}
                     >
                       <option value="" disabled>
@@ -301,7 +310,7 @@ export default function CaseView({
                     <button
                       type="button"
                       className={`${styles.button} ${styles.buttonSmall}`}
-                      disabled={!moveTo[item.id] || !!processing}
+                      disabled={!moveTarget(item) || !!processing}
                       onClick={() => moveItem(item)}
                     >
                       Move

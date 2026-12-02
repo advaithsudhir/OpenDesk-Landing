@@ -23,7 +23,7 @@ export default async function CasePage({ params }: { params: Promise<{ id: strin
       .eq("case_id", id),
     supabase
       .from("unplaced_text")
-      .select("id, text, reason, created_at")
+      .select("*") // "*" so it works before and after the likely_section migration
       .eq("case_id", id)
       .is("resolution", null)
       .order("created_at"),
