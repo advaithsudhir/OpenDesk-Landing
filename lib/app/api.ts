@@ -34,7 +34,8 @@ export type ApiSection = {
   section_key: string;
   text: string;
   raw_transcript: string;
-  flags: { text: string; reason: string }[];
+  /** Uncertain things for the doctor to check (they don't change the text until accepted). */
+  suggestions: { id: string; kind: string; current_text: string; suggested_text: string; reason: string; target_section?: string | null }[];
   issues: { source: string; type: string; message: string; detail?: string[] }[];
   needs_review: boolean;
 };

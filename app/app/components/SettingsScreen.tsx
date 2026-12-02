@@ -10,7 +10,7 @@ import {
   updateReportEmail,
   type ActionResult,
 } from "../settings/actions";
-import { SECTION_HEADINGS, SENTENCE_HEADINGS } from "@/reportChecks";
+import { histopathology } from "@/config/report-types";
 import { SECTION_LABELS, SECTION_ORDER } from "@/lib/app/format";
 import styles from "../ui.module.css";
 
@@ -196,7 +196,8 @@ export default function SettingsScreen({
       >
         <div className={styles.group}>
           {SECTION_ORDER.map((key) => {
-            const builtIn = [...SECTION_HEADINGS[key], ...SENTENCE_HEADINGS[key]];
+            const h = histopathology.headings[key];
+            const builtIn = h ? [...h.strong, ...h.startOnly, ...h.sentence] : [];
             return (
               <div key={key} className={styles.fieldBlock}>
                 <label htmlFor={`headings-${key}`} className={styles.fieldBlockLabel}>

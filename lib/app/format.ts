@@ -1,19 +1,20 @@
 // Dates and times for the /app screens. Always in the lab's time zone, so
 // the server render and the phone show the same thing.
 
+import { histopathology, sectionKeys } from "@/config/report-types";
+
 export const LAB_TIME_ZONE = "Asia/Kolkata";
 
-export const SECTION_LABELS = {
-  clinical_details: "Clinical details",
-  nature_of_specimen: "Nature of specimen",
-  macroscopy: "Macroscopy",
-  microscopy: "Microscopy",
-  diagnosis: "Diagnosis",
-} as const;
+// Histopathology section labels and order, from the report type config
+// (config/report-types/). Screens that know the case's report type use
+// getReportType() instead.
+export type SectionKey = string;
 
-export type SectionKey = keyof typeof SECTION_LABELS;
+export const SECTION_LABELS: Record<string, string> = Object.fromEntries(
+  histopathology.sections.map((s) => [s.key, s.label])
+);
 
-export const SECTION_ORDER = Object.keys(SECTION_LABELS) as SectionKey[];
+export const SECTION_ORDER: string[] = sectionKeys(histopathology);
 
 const dayKeyFmt = new Intl.DateTimeFormat("en-CA", {
   timeZone: LAB_TIME_ZONE,

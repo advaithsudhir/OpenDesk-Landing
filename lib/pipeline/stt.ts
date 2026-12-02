@@ -1,5 +1,18 @@
 import { requireEnv, sttProvider } from "./config";
-import { PipelineError, type UsageRecord } from "./types";
+import { PipelineError, type LowConfidenceWord, type UsageRecord } from "./types";
+
+/** Words below this confidence are passed on as low-confidence (env STT_LOW_CONFIDENCE, default 0.6). */
+export function lowConfidenceThreshold(): number {
+  const v = Number(process.env.STT_LOW_CONFIDENCE);
+  return Number.isFinite(v) && v > 0 && v < 1 ? v : 0.6;
+}
+
+const lowWords = (words: { word: string; confidence: number }[]): LowConfidenceWord[] => {
+  const t = lowConfidenceThreshold();
+  return words.filter((w) => w.word && typeof w.confidence === "number" && w.confidence < t);
+};
+
+export type Transcription = { transcript: string; usage: UsageRecord; lowConfidence: LowConfidenceWord[] };
 
 /**
  * Speech-to-text. The audio is only ever held in memory: it is sent to the
@@ -13,7 +26,7 @@ export async function transcribe(
   audio: Uint8Array,
   mimeType: string,
   terms: string[]
-): Promise<{ transcript: string; usage: UsageRecord }> {
+): Promise<Transcription> {
   const cleanTerms = [...new Set(terms.map((t) => t.trim()).filter(Boolean))].slice(0, 100);
   return sttProvider() === "deepgram"
     ? deepgram(audio, mimeType, cleanTerms)
@@ -54,12 +67,21 @@ async function deepgram(audio: Uint8Array, mimeType: string, terms: string[]) {
 
   const json = (await res.json()) as {
     metadata?: { duration?: number };
-    results?: { channels?: { alternatives?: { transcript?: string }[] }[] };
+    results?: {
+      channels?: {
+        alternatives?: { transcript?: string; words?: { word?: string; punctuated_word?: string; confidence?: number }[] }[];
+      }[];
+    };
   };
-  const transcript = json.results?.channels?.[0]?.alternatives?.[0]?.transcript ?? "";
+  const alt = json.results?.channels?.[0]?.alternatives?.[0];
+  const transcript = alt?.transcript ?? "";
+  const lowConfidence = lowWords(
+    (alt?.words ?? []).map((w) => ({ word: w.punctuated_word ?? w.word ?? "", confidence: w.confidence ?? 1 }))
+  );
   return {
     transcript,
     usage: usageRow(`deepgram:${DEEPGRAM_MODEL}`, json.metadata?.duration ?? null),
+    lowConfidence,
   };
 }
 
@@ -101,9 +123,18 @@ async function assemblyai(audio: Uint8Array, terms: string[]) {
       await new Promise((r) => setTimeout(r, 1500));
       const poll = await fetch(`${ASSEMBLYAI}/transcript/${id}`, { headers: auth });
       if (!poll.ok) throw new PipelineError(`Speech-to-text failed (AssemblyAI ${poll.status})`);
-      const t = (await poll.json()) as { status: string; text?: string | null; audio_duration?: number | null };
+      const t = (await poll.json()) as {
+        status: string;
+        text?: string | null;
+        audio_duration?: number | null;
+        words?: { text?: string; confidence?: number }[] | null;
+      };
       if (t.status === "completed") {
-        return { transcript: t.text ?? "", usage: usageRow("assemblyai:medical-v1", t.audio_duration ?? null) };
+        return {
+          transcript: t.text ?? "",
+          usage: usageRow("assemblyai:medical-v1", t.audio_duration ?? null),
+          lowConfidence: lowWords((t.words ?? []).map((w) => ({ word: w.text ?? "", confidence: w.confidence ?? 1 }))),
+        };
       }
       if (t.status === "error") throw new PipelineError("Speech-to-text failed (AssemblyAI could not transcribe)");
     }

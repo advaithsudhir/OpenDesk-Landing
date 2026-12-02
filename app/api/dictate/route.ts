@@ -25,7 +25,9 @@ import {
   syncSpecimenLabel,
 } from "@/lib/pipeline/server";
 import { transcribe } from "@/lib/pipeline/stt";
-import { PipelineError, type Mode, type SectionKey, type UsageRecord } from "@/lib/pipeline/types";
+import { getReportType } from "@/config/report-types";
+import type { Suggestion } from "@/lib/pipeline/suggestions";
+import { PipelineError, type Mode, type UsageRecord } from "@/lib/pipeline/types";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -42,13 +44,10 @@ export async function POST(request: Request) {
     const mode = form.get("mode");
     if (!caseId) throw new HttpError(400, "case_id is required.");
     if (mode !== "replace" && mode !== "append") throw new HttpError(400, 'mode must be "replace" or "append".');
-    const sectionKey = form.get("section_key") ? parseSectionKey(form.get("section_key")) : null;
-    if (form.get("section_key") && !sectionKey) throw new HttpError(400, "Unknown section_key.");
-    const currentSection = parseSectionKey(form.get("current_section"));
 
     const { data: theCase } = await supabase
       .from("cases")
-      .select("id, lab_id, biopsy_no, status, specimen_label")
+      .select("*") // "*": works before and after the report_type migration
       .eq("id", caseId)
       .maybeSingle();
     if (!theCase) throw new HttpError(404, "Case not found.");
@@ -57,24 +56,32 @@ export async function POST(request: Request) {
       throw new HttpError(403, "Only a doctor can change a report that has been sent.");
     }
     labId = theCase.lab_id as string;
+    const reportType = getReportType(theCase.report_type);
+    const sectionKey = form.get("section_key") ? parseSectionKey(form.get("section_key"), reportType) : null;
+    if (form.get("section_key") && !sectionKey) throw new HttpError(400, "Unknown section_key.");
+    const currentSection = parseSectionKey(form.get("current_section"), reportType);
 
     const { data: rows, error: secErr } = await supabase
       .from("case_sections")
-      .select("section_key, text")
+      .select("*")
       .eq("case_id", caseId);
     if (secErr) throw new HttpError(500, "Couldn't read the case's sections.");
-    const existing = Object.fromEntries((rows ?? []).map((r) => [r.section_key, r.text ?? ""])) as Partial<
-      Record<SectionKey, string>
-    >;
+    const existing: Record<string, string> = Object.fromEntries((rows ?? []).map((r) => [r.section_key, r.text ?? ""]));
+    const existingState = Object.fromEntries(
+      (rows ?? []).map((r) => [r.section_key, { suggestions: (r.suggestions ?? []) as Suggestion[], check_source: r.check_source ?? null }])
+    );
 
     const { bytes, mimeType } = await readAudio(form);
-    const lab = await loadLabContext(supabase, labId);
+    const lab = await loadLabContext(supabase, labId, reportType.id);
     const stt = await transcribe(bytes, mimeType, sttTerms(lab));
     usage = [stt.usage];
 
     const result = await runPipeline({
       transcript: stt.transcript,
+      reportType,
       lab,
+      lowConfidence: stt.lowConfidence,
+      existingState,
       mode: mode as Mode,
       sectionKey,
       currentSection,

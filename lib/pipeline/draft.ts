@@ -16,6 +16,7 @@ export type SignedDraft = {
   draft_id: string;
   lab_id: string;
   user_id: string;
+  report_type: string;
   expires_at: number;
   biopsy: PipelineResult["biopsy"];
   sections: PipelineResult["sections"];

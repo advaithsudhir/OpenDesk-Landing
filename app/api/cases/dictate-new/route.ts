@@ -6,6 +6,7 @@
 
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
+import { getReportType } from "@/config/report-types";
 import { signDraft } from "@/lib/pipeline/draft";
 import { runPipeline } from "@/lib/pipeline/pipeline";
 import { publicSection } from "@/lib/pipeline/save";
@@ -32,14 +33,18 @@ export async function POST(request: Request) {
   try {
     const { supabase, user } = await requireUser();
     ({ labId } = await requireLab(supabase, user.id));
-    const { bytes, mimeType } = await readAudio(await request.formData());
-    const lab = await loadLabContext(supabase, labId);
+    const form = await request.formData();
+    const reportType = getReportType(typeof form.get("report_type") === "string" ? (form.get("report_type") as string) : null);
+    const { bytes, mimeType } = await readAudio(form);
+    const lab = await loadLabContext(supabase, labId, reportType.id);
 
     const stt = await transcribe(bytes, mimeType, sttTerms(lab));
     usage = [stt.usage];
     const result = await runPipeline({
       transcript: stt.transcript,
+      reportType,
       lab,
+      lowConfidence: stt.lowConfidence,
       mode: "replace",
       sectionKey: null,
       currentSection: null,
@@ -63,6 +68,7 @@ export async function POST(request: Request) {
       draft_id: draftId,
       lab_id: labId,
       user_id: user.id,
+      report_type: reportType.id,
       biopsy: result.biopsy,
       sections: result.sections,
       unassigned: result.unassigned,
@@ -71,6 +77,7 @@ export async function POST(request: Request) {
     return NextResponse.json({
       draft_id: draftId,
       draft_token: draftToken,
+      report_type: reportType.id,
       biopsy: {
         number,
         spoken: result.biopsy.spoken,

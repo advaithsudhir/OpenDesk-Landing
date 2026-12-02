@@ -1,28 +1,44 @@
-// Builds system block 2 (the lab's context, cached) and the user message
-// (this recording, not cached) for each step, following the templates in
+// Builds system block 2 (report type + lab context, cached) and the user
+// message (this recording, not cached) for each step, following
 // histo-ai-prompts.md, and the JSON schemas the replies must follow.
 //
-// Block 2 must be byte-for-byte the same on every call for a lab, or the
-// cache misses: everything here is sorted, and nothing per-call goes in.
+// Block 2 must be byte-for-byte the same on every call for a lab and
+// report type, or the cache misses: everything here is sorted, and
+// nothing per-call goes in.
 
 import * as z from "zod/v4";
+import { sectionKeys, type ReportType } from "../../config/report-types";
 import { templateBlanks } from "../../reportChecks";
-import { SECTION_KEYS, type LabContext, type Mode, type SectionKey } from "./types";
+import { BIOPSY, NOT_PLACED } from "./assign";
+import type { Segment } from "./segment";
+import type { LabContext } from "./types";
 
-const sortedGlossary = (lab: LabContext) =>
-  [...new Set(lab.glossary.map((t) => t.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, "en"));
-
-const numberStyle = (lab: LabContext) =>
-  `NUMBER STYLE: ${lab.matchDecimals ? "match decimals" : "as dictated"}`;
-
-const sortedTemplates = (lab: LabContext) =>
-  [...lab.templates].sort((a, b) => a.name.localeCompare(b.name, "en"));
+const enumOf = (values: string[]) => z.enum(values as [string, ...string[]]);
+const quoteList = (xs: string[]) => xs.map((x) => `"${x}"`).join(", ");
+const sorted = (xs: string[]) => [...new Set(xs.map((x) => x.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, "en"));
+const numberStyle = (lab: LabContext) => `NUMBER STYLE: ${lab.matchDecimals ? "match decimals" : "as dictated"}`;
+const glossaryBlock = (lab: LabContext) => `GLOSSARY:\n${sorted(lab.glossary).join("\n") || "none"}`;
+const sortedTemplates = (lab: LabContext) => [...lab.templates].sort((a, b) => a.name.localeCompare(b.name, "en"));
 
 /* ------------------------------------------------------------------ */
-/* Splitter                                                             */
+/* Segmenter                                                            */
 /* ------------------------------------------------------------------ */
 
-export function splitterLabContext(lab: LabContext): string {
+export function segmenterLabContext(rt: ReportType, lab: LabContext): string {
+  const keys = sectionKeys(rt);
+  const sections = keys.map((k) => `- ${k}: ${rt.sections.find((s) => s.key === k)!.label}`);
+  const headings = keys.map((k) => {
+    const h = rt.headings[k] ?? { strong: [], startOnly: [], sentence: [] };
+    const own = sorted((lab.headingWords[k] ?? []).map((w) => w.toLowerCase()));
+    const parts = [
+      h.strong.length ? `labels ${quoteList(h.strong)}` : "",
+      h.startOnly.length ? `at the start of a sentence ${quoteList(h.startOnly)}` : "",
+      h.sentence.length ? `sentence starts ${quoteList(h.sentence)}` : "",
+      own.length ? `this lab's own ${quoteList(own)}` : "",
+    ].filter(Boolean);
+    return `- ${k}: ${parts.join("; ") || "none"}`;
+  });
+  const clues = keys.map((k) => `- ${k}: ${(rt.meaningClues[k] ?? []).join("; ") || "none"}`);
   const templates = sortedTemplates(lab);
   const templateBlock = templates.length
     ? [
@@ -31,152 +47,158 @@ export function splitterLabContext(lab: LabContext): string {
           [
             `- name: ${t.name}`,
             `  section: ${t.section_key}`,
-            `  phrases: ${t.trigger_phrases.map((p) => `"${p}"`).join(", ")}`,
+            `  phrases: ${quoteList(t.trigger_phrases)}`,
             `  blanks: ${templateBlanks(t.body).join(", ") || "none"}`,
           ].join("\n")
         ),
       ].join("\n")
     : "TEMPLATES: none";
+  return [
+    `REPORT TYPE: ${rt.name}`,
+    "SECTIONS (use exactly these keys):",
+    ...sections,
+    "HEADING WORDS:",
+    ...headings,
+    "MEANING CLUES:",
+    ...clues,
+    templateBlock,
+  ].join("\n");
+}
 
-  const headingLines = SECTION_KEYS.flatMap((key) => {
-    const ws = [...new Set((lab.headingWords[key] ?? []).map((w) => w.trim().toLowerCase()).filter(Boolean))].sort();
-    return ws.length ? [`- ${key}: ${ws.map((w) => `"${w}"`).join(", ")}`] : [];
+export function segmenterUserMessage(currentSection: string | null, segments: Segment[]): string {
+  const lines = segments.map((s) => {
+    const notes = [
+      s.heading ? `heading: ${s.heading}` : "",
+      !s.heading && s.hint ? `hint: ${s.hint}` : "",
+      !s.heading && s.under ? `under: ${s.under}` : "",
+    ].filter(Boolean);
+    return `[${s.id}]${notes.length ? ` (${notes.join(", ")})` : ""} ${s.text}`;
   });
-  const headingBlock = headingLines.length ? ["LAB HEADING WORDS:", ...headingLines].join("\n") : "LAB HEADING WORDS: none";
-
-  return `${templateBlock}\n\n${headingBlock}`;
+  return `CURRENT_SECTION: ${currentSection ?? "none"}\n\nSEGMENTS:\n${lines.join("\n")}`;
 }
 
-export function splitterUserMessage(currentSection: SectionKey | null, transcript: string): string {
-  return `CURRENT_SECTION: ${currentSection ?? "none"}\n\nTRANSCRIPT:\n${transcript}`;
+export function segmenterSchema(keys: string[]) {
+  const section = enumOf([...keys, BIOPSY, NOT_PLACED]);
+  return z.object({
+    biopsy: z.object({ segment_id: z.string().nullable(), spoken: z.string().nullable(), number: z.string().nullable() }),
+    templates_used: z.array(
+      z.object({
+        template_name: z.string(),
+        segment_ids: z.array(z.string()),
+        values: z.array(z.object({ blank: z.string(), value: z.string() })),
+      })
+    ),
+    assignments: z.array(
+      z.object({
+        segment_id: z.string(),
+        section,
+        confidence: z.enum(["high", "medium", "low"]),
+        how: z.enum(["heading", "meaning"]),
+        second_choice: enumOf(keys).nullable(),
+        reason: z.string(),
+      })
+    ),
+  });
 }
-
-export const SplitterSchema = z.object({
-  biopsy: z.object({ spoken: z.string().nullable(), number: z.string().nullable() }),
-  templates_used: z.array(
-    z.object({
-      template_name: z.string(),
-      spoken: z.string(),
-      values: z.array(z.object({ blank: z.string(), value: z.string() })),
-    })
-  ),
-  sections: z.array(
-    z.object({
-      section_key: z.enum(SECTION_KEYS),
-      text: z.string(),
-      placed_by: z.enum(["heading", "current_section", "meaning"]),
-    })
-  ),
-  unassigned: z.array(
-    z.object({
-      text: z.string(),
-      reason: z.enum(["could_be_several", "no_section_named"]),
-      candidates: z.array(z.enum(SECTION_KEYS)),
-    })
-  ),
-  commands_removed: z.array(z.string()),
-});
-export type SplitterOutput = z.infer<typeof SplitterSchema>;
+export type SegmenterOutput = z.infer<ReturnType<typeof segmenterSchema>>;
 
 /* ------------------------------------------------------------------ */
 /* Cleaner                                                              */
 /* ------------------------------------------------------------------ */
 
-export function cleanerLabContext(lab: LabContext): string {
-  const glossary = sortedGlossary(lab);
+export function cleanerLabContext(rt: ReportType, lab: LabContext): string {
   const templates = sortedTemplates(lab);
-  const perSection = SECTION_KEYS.map((key) => {
+  const perSection = sectionKeys(rt).flatMap((key) => {
     const own = templates.filter((t) => t.section_key === key);
-    const body = own.length ? own.map((t) => `Template "${t.name}":\n${t.body}`).join("\n\n") : "none";
-    return `=== ${key} ===\n${body}`;
+    return own.length ? [`=== ${key} ===`, ...own.map((t) => `Template "${t.name}":\n${t.body}`)] : [];
   });
+  const corrections = [...lab.pastCorrections]
+    .sort((a, b) => a.heard.localeCompare(b.heard, "en") || a.final.localeCompare(b.final, "en"))
+    .map((c) => `- "${c.heard}" → "${c.final}"`);
   return [
+    "REPORT TYPE RULES:",
+    ...rt.formattingRules.map((r) => `- ${r}`),
+    "",
     numberStyle(lab),
     "",
-    "GLOSSARY:",
-    glossary.length ? glossary.join("\n") : "none",
+    glossaryBlock(lab),
     "",
-    "TEMPLATES AND EXAMPLES:",
-    ...perSection,
+    "TEMPLATES:",
+    ...(perSection.length ? perSection : ["none"]),
+    "",
+    "PAST CORRECTIONS (accepted by this lab's doctors):",
+    ...(corrections.length ? corrections : ["none"]),
   ].join("\n");
 }
 
-export type CleanerInput = { key: SectionKey; mode: Mode; existingText: string; rawText: string };
+export type CleanerSectionInput = { key: string; lowConfidence: string[]; segments: { id: string; text: string }[] };
 
-export function cleanerUserMessage(biopsyNo: string | null, sections: CleanerInput[]): string {
+export function cleanerUserMessage(biopsyNo: string | null, sections: CleanerSectionInput[]): string {
   const blocks = sections.map((s) =>
     [
       `SECTION: ${s.key}`,
-      `MODE: ${s.mode}`,
-      "EXISTING_TEXT:",
-      s.mode === "append" ? s.existingText : "",
-      "TRANSCRIPT:",
-      s.rawText,
+      `LOW_CONFIDENCE_WORDS: ${s.lowConfidence.length ? quoteList(s.lowConfidence) : "none"}`,
+      "SEGMENTS:",
+      ...s.segments.map((g) => `[${g.id}] ${g.text}`),
     ].join("\n")
   );
   return [`BIOPSY: ${biopsyNo ?? "not given"}`, ...blocks].join("\n\n");
 }
 
-export const CleanerSchema = z.object({
-  sections: z.array(
-    z.object({
-      section_key: z.enum(SECTION_KEYS),
-      text: z.string(),
-      // Transcription doubts only; never medical content.
-      flags: z.array(
-        z.object({
-          text: z.string(),
-          reason: z.enum(["unclear", "possible mishearing", "not in glossary", "incomplete sentence"]),
-        })
-      ),
-      changes: z.array(z.object({ from: z.string(), to: z.string(), type: z.string() })),
-      misplaced: z.array(z.object({ text: z.string(), likely_section: z.string() })),
-    })
-  ),
-});
-export type CleanerOutput = z.infer<typeof CleanerSchema>;
+export function cleanerSchema(keys: string[]) {
+  return z.object({
+    sections: z.array(
+      z.object({
+        section_key: enumOf(keys),
+        segments: z.array(z.object({ segment_id: z.string(), text: z.string() })),
+        changes: z.array(z.object({ segment_id: z.string(), from: z.string(), to: z.string(), type: z.string() })),
+        suggestions: z.array(
+          z.object({
+            segment_id: z.string(),
+            current_text: z.string(),
+            suggested_text: z.string(),
+            kind: z.enum(["possible_mishearing", "term"]),
+            reason: z.string(),
+            confidence: z.enum(["high", "medium", "low"]),
+          })
+        ),
+      })
+    ),
+  });
+}
+export type CleanerOutput = z.infer<ReturnType<typeof cleanerSchema>>;
 
 /* ------------------------------------------------------------------ */
 /* Checker                                                              */
 /* ------------------------------------------------------------------ */
 
 export function checkerLabContext(lab: LabContext): string {
-  const glossary = sortedGlossary(lab);
-  return [numberStyle(lab), "", "GLOSSARY:", glossary.length ? glossary.join("\n") : "none"].join("\n");
+  return [numberStyle(lab), "", glossaryBlock(lab)].join("\n");
 }
 
-export type CheckerInput = { key: SectionKey; rawText: string; cleanedText: string; misplaced: string[] };
+export type CheckerInput = { key: string; rawText: string; cleanedText: string };
 
 export function checkerUserMessage(sections: CheckerInput[]): string {
   return sections
-    .map((s) =>
-      [
-        `SECTION: ${s.key}`,
-        "TRANSCRIPT:",
-        s.rawText,
-        "CLEANED:",
-        s.cleanedText,
-        "MISPLACED:",
-        s.misplaced.length ? s.misplaced.join("\n") : "none",
-      ].join("\n")
-    )
+    .map((s) => [`SECTION: ${s.key}`, "TRANSCRIPT:", s.rawText, "CLEANED:", s.cleanedText].join("\n"))
     .join("\n\n");
 }
 
-export const CheckerSchema = z.object({
-  sections: z.array(
-    z.object({
-      section_key: z.enum(SECTION_KEYS),
-      ok: z.boolean(),
-      issues: z.array(
-        z.object({
-          type: z.enum(["ADDED", "OMITTED", "NEGATION", "NUMBER", "LATERALITY", "TERM"]),
-          transcript_text: z.string(),
-          cleaned_text: z.string(),
-          explanation: z.string(),
-        })
-      ),
-    })
-  ),
-});
-export type CheckerOutput = z.infer<typeof CheckerSchema>;
+export function checkerSchema(keys: string[]) {
+  return z.object({
+    sections: z.array(
+      z.object({
+        section_key: enumOf(keys),
+        ok: z.boolean(),
+        issues: z.array(
+          z.object({
+            type: z.enum(["ADDED", "OMITTED", "NEGATION", "NUMBER", "LATERALITY", "TERM"]),
+            transcript_text: z.string(),
+            cleaned_text: z.string(),
+            explanation: z.string(),
+          })
+        ),
+      })
+    ),
+  });
+}

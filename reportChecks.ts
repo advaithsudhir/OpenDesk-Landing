@@ -271,206 +271,21 @@ export function runReportChecks(
 }
 
 /* ------------------------------------------------------------------ */
-/* Splitter guard: never drop dictated text                             */
+/* Voice commands and shared word helpers                               */
 /* ------------------------------------------------------------------ */
 
-export type SectionKey =
-  | "clinical_details"
-  | "nature_of_specimen"
-  | "macroscopy"
-  | "microscopy"
-  | "diagnosis";
+// (Section headings live in the report type config: config/report-types/.
+// The v1 Splitter guard is gone: pipeline v2 makes segments in code, so the
+// AI can't lose or invent words.)
 
-/** Keep in sync with "Voice commands the AI must ignore" in histo-ai-prompts.md. */
+/** Keep in sync with "Voice commands" in histo-ai-prompts.md. */
 export const PAUSE_RESUME_PHRASES = [
   "pause recording", "pause dictation", "pause the recording", "stop recording for now",
   "resume recording", "resume dictation", "continue recording", "start recording again",
 ];
 
-/**
- * Label headings: said on their own as a label; the Splitter may remove them.
- * Keep in sync with "Voice commands the AI must ignore" in histo-ai-prompts.md.
- */
-export const SECTION_HEADINGS: Record<SectionKey, string[]> = {
-  clinical_details: ["clinical details", "clinical history", "history", "clinical", "complaint"],
-  nature_of_specimen: ["nature of specimen", "specimen", "specimen type", "sample", "received"],
-  macroscopy: ["macroscopy", "macroscopic", "macroscopic examination", "gross", "gross description", "gross examination"],
-  microscopy: ["microscopy", "microscopic", "microscopic examination", "micro", "histology"],
-  diagnosis: ["diagnosis", "final diagnosis", "impression", "opinion", "conclusion"],
-};
-
-/**
- * Sentence-start headings: they show the section but stay in the report
- * text, so the Splitter may NOT remove them.
- */
-export const SENTENCE_HEADINGS: Record<SectionKey, string[]> = {
-  clinical_details: ["clinically"],
-  nature_of_specimen: [],
-  macroscopy: ["grossly"],
-  microscopy: ["sections show", "sections studied"],
-  diagnosis: [],
-};
-
-export type UnassignedItem = {
-  text: string;
-  /** Plain words for the doctor, e.g. "no section name said". */
-  reason: string;
-  /** Pre-selected in the "Move to…" menu, when there's a good guess. */
-  likely_section?: SectionKey | null;
-};
-
-export type SplitResult = {
-  sections: Partial<Record<SectionKey, string>>;
-  unassigned: UnassignedItem[];
-  commands_removed: string[];
-};
-
-export type SplitGuardResult = SplitResult & {
-  /** Words the Splitter put in a section that were never said. Mark those sections Needs review. */
-  inventedWords: Partial<Record<SectionKey, string[]>>;
-};
-
 const normWord = (w: string) => w.toLowerCase().replace(/[^a-z0-9.]/g, "").replace(/^\.+|\.+$/g, "");
 const words = (text: string) => text.split(/\s+/).filter((w) => normWord(w) !== "");
-const normPhrase = (text: string) => words(text).map(normWord).join(" ");
-
-const HEADING_LEADS = new Set(["next", "section", "go", "to", "now", "the"]);
-const ALL_HEADINGS = new Set(Object.values(SECTION_HEADINGS).flat());
-const ALL_PAUSE_RESUME = new Set(PAUSE_RESUME_PHRASES);
-
-/** Is this a command the Splitter is allowed to remove? `extraHeadings`: the lab's own heading words. */
-function isAllowedCommand(phrase: string, extraHeadings: string[] = []): boolean {
-  const p = normPhrase(phrase);
-  if (ALL_PAUSE_RESUME.has(p)) return true;
-  const parts = p.split(" ");
-  while (parts.length > 1 && HEADING_LEADS.has(parts[0])) parts.shift();
-  const h = parts.join(" ");
-  return ALL_HEADINGS.has(h) || extraHeadings.some((e) => normPhrase(e) === h);
-}
-
-/** Does `text` contain these (normalised) words, in a row? */
-function containsWords(text: string, seq: string[]): boolean {
-  const t = words(text).map(normWord);
-  for (let i = 0; i + seq.length <= t.length; i++) if (seq.every((w, j) => t[i + j] === w)) return true;
-  return false;
-}
-
-/**
- * The section a stray piece of text most likely belongs to: the section
- * holding the words said just before it (or, failing that, just after it).
- */
-export function likelySectionFor(
-  transcript: string,
-  text: string,
-  sections: Partial<Record<SectionKey, string>>
-): SectionKey | null {
-  const t = words(transcript).map(normWord);
-  const seq = words(text).map(normWord);
-  if (!seq.length) return null;
-  let at = -1;
-  for (let i = 0; i + seq.length <= t.length && at < 0; i++) if (seq.every((w, j) => t[i + j] === w)) at = i;
-  if (at < 0) return null;
-  const entries = Object.entries(sections).filter(([, v]) => v) as [SectionKey, string][];
-  for (const n of [4, 3, 2]) {
-    const before = t.slice(Math.max(0, at - n), at);
-    const after = t.slice(at + seq.length, at + seq.length + n);
-    for (const probe of [before, after]) {
-      if (probe.length < Math.min(n, 2)) continue;
-      const hit = entries.filter(([, v]) => containsWords(v, probe));
-      if (hit.length === 1) return hit[0][0];
-    }
-  }
-  return null;
-}
-
-/**
- * Checks the Splitter's output against the transcript so no dictated text
- * is ever lost:
- *  - any transcript word the Splitter didn't place anywhere is added to
- *    `unassigned` (reason "left out when splitting"), keeping runs of
- *    consecutive missed words together, in the order they were said;
- *    except a run already inside a "Not placed" item, or an immediate
- *    repeat of the words beside it (a false start): nothing is lost from
- *    view there. A phrase said twice far apart is still recovered;
- *  - a `commands_removed` entry that isn't a real command is moved to
- *    `unassigned` (reason "heard as a section name, but not one we know");
- *  - words placed in a section that were never said are listed in
- *    `inventedWords`.
- *
- * Word matching ignores order, case and punctuation, so it can't tell
- * which of two identical words was placed. That's fine for its purpose:
- * making sure every word is accounted for.
- */
-export function recoverUnplacedText(
-  transcript: string,
-  split: SplitResult,
-  /** Other text the Splitter used up, e.g. the spoken biopsy number and template dictation. */
-  alsoPlaced: string[] = [],
-  /** The lab's own heading words (labs.heading_words), also allowed as commands. */
-  extraHeadings: string[] = []
-): SplitGuardResult {
-  const unassigned: UnassignedItem[] = [...(split.unassigned ?? [])];
-  const commands: string[] = [];
-  for (const c of split.commands_removed ?? []) {
-    if (isAllowedCommand(c, extraHeadings)) commands.push(c);
-    else unassigned.push({ text: c, reason: "heard as a section name, but not one we know" });
-  }
-  const existingItems = [...unassigned];
-
-  // Count every word that was said.
-  const said = new Map<string, number>();
-  for (const w of words(transcript)) said.set(normWord(w), (said.get(normWord(w)) ?? 0) + 1);
-
-  // Take away what the Splitter placed; anything not in `said` was invented.
-  const inventedWords: Partial<Record<SectionKey, string[]>> = {};
-  const take = (w: string): boolean => {
-    const n = said.get(normWord(w)) ?? 0;
-    if (n === 0) return false;
-    said.set(normWord(w), n - 1);
-    return true;
-  };
-  for (const [key, text] of Object.entries(split.sections ?? {}) as [SectionKey, string][]) {
-    for (const w of words(text ?? "")) {
-      if (!take(w)) (inventedWords[key] ??= []).push(w);
-    }
-  }
-  for (const item of unassigned) for (const w of words(item.text)) take(w);
-  for (const c of commands) for (const w of words(c)) take(w);
-  for (const t of alsoPlaced) for (const w of words(t)) take(w);
-
-  // What's left in `said` was dropped. Rebuild it in spoken order, keeping
-  // the last occurrences of repeated words (the earlier ones were placed).
-  const tokens = words(transcript);
-  const missed = new Array<boolean>(tokens.length).fill(false);
-  for (let i = tokens.length - 1; i >= 0; i--) {
-    const k = normWord(tokens[i]);
-    const n = said.get(k) ?? 0;
-    if (n > 0) { missed[i] = true; said.set(k, n - 1); }
-  }
-  const norm = tokens.map(normWord);
-  const same = (a: number, b: number, len: number) =>
-    a >= 0 && b >= 0 && a + len <= norm.length && b + len <= norm.length && norm.slice(a, a + len).every((w, j) => w === norm[b + j]);
-  let start = -1;
-  const flush = (end: number) => {
-    if (start < 0) return;
-    const len = end - start;
-    const seq = norm.slice(start, end);
-    const alreadyShown = existingItems.some((item) => containsWords(item.text, seq));
-    const falseStart = same(start - len, start, len) || same(end, start, len);
-    if (!alreadyShown && !falseStart) {
-      unassigned.push({ text: tokens.slice(start, end).join(" "), reason: "left out when splitting" });
-    }
-    start = -1;
-  };
-  tokens.forEach((_, i) => {
-    if (missed[i]) {
-      if (start < 0) start = i;
-    } else flush(i);
-  });
-  flush(tokens.length);
-
-  return { sections: split.sections ?? {}, unassigned, commands_removed: commands, inventedWords };
-}
 
 /* ------------------------------------------------------------------ */
 /* Filler: never worth a "Not placed" item                             */
@@ -601,16 +416,5 @@ if (typeof require !== "undefined" && require.main === module) {
   console.log("BAD:", JSON.stringify(runReportChecks(heard, bad), null, 2));
   // Padding to match decimals must pass: expect true.
   console.log("MATCH DECIMALS:", runReportChecks("two point five by two centimetres", "2.5 × 2.0 cm").ok);
-
-  const dictation =
-    "macroscopy gall bladder measuring seven centimetres pause recording resume recording " +
-    "microscopy no evidence of malignancy please call the clinician";
-  console.log("SPLIT:", JSON.stringify(recoverUnplacedText(dictation, {
-    sections: {
-      macroscopy: "gall bladder measuring seven centimetres",
-      microscopy: "no evidence of dysplasia",
-    },
-    unassigned: [],
-    commands_removed: ["macroscopy", "pause recording", "resume recording", "microscopy", "please call"],
-  }), null, 2));
+  // The full self-tests are in scripts/test-checks.mjs (npm run test:checks).
 }

@@ -1,46 +1,43 @@
-// The dictation pipeline, from a transcript to checked section text.
-// Follows histo-ai-prompts.md step by step:
-//   Splitter (one call) → recoverUnplacedText → template filling →
-//   Cleaner (one call, all sections) → runReportChecks per section →
-//   Checker (one call, all sections).
-// It saves nothing: the API routes do that. It never logs any text.
+// The dictation pipeline v2, from a transcript to checked section text
+// with suggestions. Follows histo-ai-prompts.md step by step:
+//   segments (code) → Segmenter (one call) → resolveAssignments (code) →
+//   biopsy number + templates (code) → Cleaner (one call, all sections) →
+//   code checks per section → Checker (one call, all sections).
+// Every word gets a home; uncertain things become suggestions that never
+// change the text until the doctor accepts them. It saves nothing (the
+// API routes do) and never logs any text.
 
-import {
-  checkTemplateUse,
-  fillTemplate,
-  isFillerOnly,
-  likelySectionFor,
-  recoverUnplacedText,
-  runReportChecks,
-  templateBlanks,
-  type SplitResult,
-} from "../../reportChecks";
+import { sectionKeys, sectionLabel, type ReportType } from "../../config/report-types";
+import { checkTemplateUse, fillTemplate, isFillerOnly, runReportChecks, templateBlanks } from "../../reportChecks";
+import { BIOPSY, NOT_PLACED, resolveAssignments, type Assignment } from "./assign";
 import { findBiopsyNumber, isBiopsyLeadOnly, matchesPattern, removeWordSequence } from "./biopsy";
 import { callClaude } from "./claude";
 import { aiModels } from "./config";
 import {
-  CheckerSchema,
-  CleanerSchema,
-  SplitterSchema,
   checkerLabContext,
+  checkerSchema,
   checkerUserMessage,
   cleanerLabContext,
+  cleanerSchema,
   cleanerUserMessage,
-  splitterLabContext,
-  splitterUserMessage,
+  segmenterLabContext,
+  segmenterSchema,
+  segmenterUserMessage,
   type CheckerInput,
-  type CleanerInput,
   type CleanerOutput,
+  type CleanerSectionInput,
 } from "./prompts";
-import { CHECKER_SYSTEM, CLEANER_SYSTEM, SPLITTER_SYSTEM } from "./systemPrompts";
+import { segmentTranscript, withoutHint, type Segment } from "./segment";
+import { newSuggestionId, rebase, type Suggestion } from "./suggestions";
+import { CHECKER_SYSTEM, CLEANER_SYSTEM, SEGMENTER_SYSTEM } from "./systemPrompts";
 import {
   PipelineError,
-  SECTION_KEYS,
+  type AutoChange,
   type LabContext,
+  type LowConfidenceWord,
   type Mode,
   type PipelineResult,
   type SectionIssue,
-  type SectionKey,
   type SectionResult,
   type UnassignedItem,
   type UsageRecord,
@@ -48,45 +45,34 @@ import {
 
 export type PipelineInput = {
   transcript: string;
+  reportType: ReportType;
   lab: LabContext;
   mode: Mode;
-  /** Given: everything goes to this section and the Splitter is skipped. */
-  sectionKey: SectionKey | null;
-  /** The section open on screen, if any (Splitter's CURRENT_SECTION). */
-  currentSection?: SectionKey | null;
+  /** Given: everything goes to this section and the Segmenter is skipped. */
+  sectionKey: string | null;
+  /** The section open on screen, if any. */
+  currentSection?: string | null;
   /** Each section's current text. */
-  existing: Partial<Record<SectionKey, string>>;
+  existing: Record<string, string>;
+  /** Each section's pending suggestions and check source (kept in append mode). */
+  existingState?: Record<string, { suggestions: Suggestion[]; check_source: string | null }>;
   /** Known biopsy number (dictating into an existing case). */
   biopsyNo?: string | null;
+  /** Words speech-to-text was unsure of. */
+  lowConfidence?: LowConfidenceWord[];
   /** Usage already spent on this recording, e.g. transcription. */
   priorUsage?: UsageRecord[];
 };
 
-const wordCount = (s: string) => s.split(/\s+/).filter(Boolean).length;
-
-/** Section names as the doctor reads them in "Not placed" reasons. */
-const SECTION_NAMES: Record<SectionKey, string> = {
-  clinical_details: "clinical details",
-  nature_of_specimen: "nature of specimen",
-  macroscopy: "macroscopy",
-  microscopy: "microscopy",
-  diagnosis: "diagnosis",
-};
-const orList = (xs: string[]) => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} or ${xs.at(-1)}`);
-const asSectionKey = (s: string | null | undefined): SectionKey | null =>
-  (SECTION_KEYS as readonly string[]).includes(s ?? "") ? (s as SectionKey) : null;
-
-/** The gentle flag for text the Splitter placed by meaning: underlines the section's first few words. */
-export const PLACED_BY_MEANING = "placed by meaning, please check";
 const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
-const joinText = (...parts: (string | undefined)[]) =>
+const normWord = (w: string) => w.toLowerCase().replace(/[^a-z0-9.]/g, "").replace(/^\.+|\.+$/g, "");
+const joinText = (...parts: (string | undefined | null)[]) =>
   parts.map((p) => p?.trim()).filter(Boolean).join(" ");
 
 /**
- * The lab template the Splitter meant. The model doesn't always copy the
- * name exactly (e.g. drops "(example)"), so try, in order: the exact name;
- * the name without a trailing "(...)"; the template whose phrase was
- * spoken. Each step counts only if exactly one template matches.
+ * The lab template meant: exact name; else the name without a trailing
+ * "(...)"; else the template whose phrase was spoken. Each step counts
+ * only if exactly one template matches.
  */
 function findTemplate(lab: LabContext, name: string, spoken: string) {
   const base = (s: string) => norm(s).replace(/\s*\([^)]*\)\s*$/, "");
@@ -104,7 +90,6 @@ export async function runPipeline(input: PipelineInput): Promise<PipelineResult>
   try {
     return await run(input, usage);
   } catch (err) {
-    // Keep every bit of usage already spent, so it can still be recorded.
     if (err instanceof PipelineError) {
       err.usage = [...usage, ...err.usage.filter((u) => !usage.includes(u))];
       throw err;
@@ -114,80 +99,121 @@ export async function runPipeline(input: PipelineInput): Promise<PipelineResult>
 }
 
 async function run(input: PipelineInput, usage: UsageRecord[]): Promise<PipelineResult> {
-  const { lab, mode } = input;
+  const { lab, mode, reportType: rt } = input;
+  const keys = sectionKeys(rt);
   const models = aiModels();
   const transcript = input.transcript.trim();
-  const existing = (k: SectionKey) => input.existing[k] ?? "";
+  const existing = (k: string) => input.existing[k] ?? "";
 
   const unassigned: UnassignedItem[] = [];
-  const issues = new Map<SectionKey, SectionIssue[]>();
-  const addIssue = (k: SectionKey, i: SectionIssue) => issues.set(k, [...(issues.get(k) ?? []), i]);
+  const issues = new Map<string, SectionIssue[]>();
+  const addIssue = (k: string, i: SectionIssue) => issues.set(k, [...(issues.get(k) ?? []), i]);
 
-  /** What goes to the Cleaner as TRANSCRIPT (a filled template + dictated text). */
-  const rawText = new Map<SectionKey, string>();
-  /** What was actually heard for the section (saved as raw_transcript). */
-  const heard = new Map<SectionKey, string>();
+  /* 1. Segments (code) ----------------------------------------------- */
+
+  const segmentation = segmentTranscript(transcript, rt, lab.headingWords);
+  const segments = new Map<string, Segment>(segmentation.segments.map((s) => [s.id, { ...s }]));
+  const order = segmentation.segments.map((s) => s.id);
+  /** Segments used up by the biopsy number or a template. */
+  const consumed = new Set<string>();
+
   let biopsy: PipelineResult["biopsy"] = { spoken: null, number: null, suggested: false };
-  let splitterDebug: unknown = null;
-  /** Sections that got text the Splitter placed by meaning (no heading said). */
-  const meaningPlaced = new Set<SectionKey>();
+  let assignments: Assignment[] = [];
+  let segmenterDebug: unknown = null;
+  const templateFill = new Map<string, { filled: string; heard: string }>();
 
-  /* 1. Splitter, or straight into one section ----------------------- */
+  /* 2. Segmenter, or straight into one section ------------------------ */
 
   if (input.sectionKey) {
-    if (transcript) {
-      rawText.set(input.sectionKey, transcript);
-      heard.set(input.sectionKey, transcript);
-    }
-  } else if (transcript) {
+    assignments = order.map((id) => ({
+      segment_id: id,
+      section: input.sectionKey!,
+      confidence: "high",
+      how: "heading",
+      second_choice: null,
+      reason: "dictated into this section",
+    }));
+  } else if (order.length) {
     const { data, usage: u } = await callClaude({
-      step: "splitter",
+      step: "segmenter",
       model: models.main,
       effort: "low",
-      fixedPrompt: SPLITTER_SYSTEM,
-      labContext: splitterLabContext(lab),
-      userMessage: splitterUserMessage(input.currentSection ?? null, transcript),
-      schema: SplitterSchema,
+      fixedPrompt: SEGMENTER_SYSTEM,
+      labContext: segmenterLabContext(rt, lab),
+      userMessage: segmenterUserMessage(input.currentSection ?? null, segmentation.segments),
+      schema: segmenterSchema(keys),
     });
     usage.push(u);
-    splitterDebug = data;
+    segmenterDebug = data;
 
-    const extraUnassigned: UnassignedItem[] = [];
-    const alsoPlaced: string[] = [];
+    // 3. Every segment exactly once.
+    assignments = resolveAssignments(segmentation.segments, data.assignments, keys, input.currentSection ?? keys[0]);
 
-    // Biopsy number.
-    if (data.biopsy.spoken?.trim()) {
-      if (wordCount(data.biopsy.spoken) > 12) {
-        extraUnassigned.push({ text: data.biopsy.spoken, reason: "biopsy number text too long to check" });
-      } else {
-        alsoPlaced.push(data.biopsy.spoken);
-        biopsy = {
-          spoken: data.biopsy.spoken,
-          number: data.biopsy.number ? data.biopsy.number.replace(/\s+/g, "").toUpperCase() : null,
-          suggested: false,
-        };
-      }
+    // An ambiguous start word the Segmenter confirmed as a label for the
+    // segment's own section ("Received: skin biopsy") comes off.
+    for (const a of assignments) {
+      const seg = segments.get(a.segment_id)!;
+      if (!seg.hint || !seg.hintWords || a.how !== "heading" || a.section !== seg.hint) continue;
+      const { text } = withoutHint(seg);
+      if (text && !isFillerOnly(text)) seg.text = text;
+      else consumed.add(seg.id); // only the label was said
     }
 
-    // Templates: check the values were said, then fill the blanks.
-    const templateText = new Map<SectionKey, string>();
-    const templateHeard = new Map<SectionKey, string>();
-    for (const used of data.templates_used) {
-      const def = findTemplate(lab, used.template_name, used.spoken);
-      if (!def) {
-        extraUnassigned.push({ text: used.spoken, reason: `template "${used.template_name}" not found` });
-        continue;
+    // 4. Biopsy number: the Segmenter's, else a pattern search (a suggestion).
+    let number = data.biopsy.number ? data.biopsy.number.replace(/\s+/g, "").toUpperCase() : null;
+    let spoken = data.biopsy.spoken;
+    let core: string | null = null;
+    let segId = data.biopsy.segment_id;
+    let suggested = false;
+    if (!number || matchesPattern(number, lab.biopsyPattern) === false) {
+      const guess = findBiopsyNumber(transcript, lab.biopsyPattern);
+      if (guess) {
+        number = guess.number;
+        spoken = guess.heard;
+        core = guess.core;
+        segId = null;
+        suggested = true;
       }
-      const key = def.section_key;
-      alsoPlaced.push(used.spoken);
+    }
+    if (number) {
+      biopsy = { spoken, number, suggested };
+      const candidates = [segId, ...order].filter((id): id is string => !!id && segments.has(id));
+      for (const id of candidates) {
+        const seg = segments.get(id)!;
+        const stripped =
+          (spoken ? removeWordSequence(seg.text, spoken) : null) ?? (core ? removeWordSequence(seg.text, core) : null);
+        if (stripped === null) continue;
+        if (!stripped || isFillerOnly(stripped) || isBiopsyLeadOnly(stripped)) consumed.add(id);
+        else seg.text = stripped;
+        break;
+      }
+      // Leftover "biopsy number" / "C number" segments.
+      for (const id of order) if (!consumed.has(id) && isBiopsyLeadOnly(segments.get(id)!.text)) consumed.add(id);
+    }
+    // Segments the Segmenter called the biopsy number but that weren't used as one.
+    assignments = assignments.map((a) => {
+      if (a.section !== BIOPSY || consumed.has(a.segment_id)) return a;
+      if (!number) {
+        return { ...a, section: NOT_PLACED, reason: "looks like a biopsy number, but it couldn't be read" };
+      }
+      const seg = segments.get(a.segment_id)!;
+      const section = [seg.heading, seg.under, seg.hint].find((s) => s && keys.includes(s)) ?? keys[0];
+      return { ...a, section, confidence: "low", how: "meaning", second_choice: null, reason: "said with the biopsy number" };
+    });
 
-      const use = checkTemplateUse(used.spoken, def.trigger_phrases, templateBlanks(def.body), used.values);
+    // 5. Templates.
+    for (const used of data.templates_used) {
+      const ids = used.segment_ids.filter((id) => segments.has(id) && !consumed.has(id));
+      if (!ids.length) continue;
+      const spokenText = ids.map((id) => segments.get(id)!.text).join(" ");
+      const def = findTemplate(lab, used.template_name, spokenText);
+      if (!def || !keys.includes(def.section_key)) continue; // its segments keep their own assignments
+      const key = def.section_key;
+      ids.forEach((id) => consumed.add(id));
+
+      const use = checkTemplateUse(spokenText, def.trigger_phrases, templateBlanks(def.body), used.values);
       if (use.leftover) {
-        extraUnassigned.push({
-          text: use.leftover,
-          reason: `said with template "${def.name}" but not used`,
-          likely_section: key,
-        });
+        unassigned.push({ text: use.leftover, reason: `said with template "${def.name}" but not used`, likely_section: key });
       }
       if (use.invented.length) {
         addIssue(key, {
@@ -197,10 +223,9 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
           detail: use.invented,
         });
       }
-
       const fill = fillTemplate(def.body, used.values);
       for (const v of fill.unknownValues) {
-        extraUnassigned.push({
+        unassigned.push({
           text: `${v.blank} ${v.value}`,
           reason: `template "${def.name}" has no blank "${v.blank}"`,
           likely_section: key,
@@ -214,110 +239,66 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
           detail: fill.unfilled,
         });
       }
-      templateText.set(key, joinText(templateText.get(key), fill.text));
-      templateHeard.set(key, joinText(templateHeard.get(key), used.spoken));
+      const prev = templateFill.get(key);
+      templateFill.set(key, { filled: joinText(prev?.filled, fill.text), heard: joinText(prev?.heard, spokenText) });
     }
 
-    // Sections, then make sure nothing was dropped or invented.
-    const sections: SplitResult["sections"] = {};
-    for (const s of data.sections) {
-      sections[s.section_key] = joinText(sections[s.section_key], s.text);
-      if (s.placed_by === "meaning" && s.text.trim()) meaningPlaced.add(s.section_key);
-    }
-    // The Splitter's own "unassigned", with reasons in plain words.
-    const splitterUnassigned: UnassignedItem[] = data.unassigned.map((u) => {
-      const candidates = [...new Set(u.candidates)];
-      const reason =
-        u.reason === "could_be_several" && candidates.length >= 2
-          ? `could be ${orList(candidates.map((c) => SECTION_NAMES[c]))}`
-          : "no section name said";
-      return { text: u.text, reason, likely_section: candidates[0] ?? null };
-    });
-    const guard = recoverUnplacedText(
-      transcript,
-      { sections, unassigned: [...splitterUnassigned, ...extraUnassigned], commands_removed: data.commands_removed },
-      alsoPlaced,
-      Object.values(lab.headingWords).flat().filter((w): w is string => typeof w === "string")
-    );
-    unassigned.push(...guard.unassigned);
-    for (const [key, invented] of Object.entries(guard.inventedWords) as [SectionKey, string[]][]) {
-      addIssue(key, {
-        source: "splitter",
-        type: "INVENTED",
-        message: "This section has words that weren't in the dictation.",
-        detail: invented,
-      });
-    }
-
-    // No clear biopsy number from the Splitter: search the whole transcript
-    // for one matching the lab's pattern. Only a suggestion for the doctor
-    // to confirm. Its words come out of the sections and "Not placed".
-    if (!biopsy.number || matchesPattern(biopsy.number, lab.biopsyPattern) === false) {
-      const guess = findBiopsyNumber(transcript, lab.biopsyPattern);
-      if (guess) {
-        biopsy = { spoken: guess.heard, number: guess.number, suggested: true };
-        const strip = (text: string) => removeWordSequence(text, guess.heard) ?? removeWordSequence(text, guess.core);
-        for (const key of SECTION_KEYS) {
-          const text = guard.sections[key];
-          const stripped = text ? strip(text) : null;
-          if (stripped !== null) guard.sections[key] = stripped;
-        }
-        for (let i = unassigned.length - 1; i >= 0; i--) {
-          const stripped = strip(unassigned[i].text);
-          if (stripped === null) continue;
-          if (stripped && !isFillerOnly(stripped)) unassigned[i] = { ...unassigned[i], text: stripped };
-          else unassigned.splice(i, 1);
-        }
-      }
-    }
-
-    // With a biopsy number found, leftover lead words ("C number", misheard
-    // "biopsy number") are not worth a "Not placed" item.
-    if (biopsy.number) {
-      for (let i = unassigned.length - 1; i >= 0; i--) if (isBiopsyLeadOnly(unassigned[i].text)) unassigned.splice(i, 1);
-    }
-
-    // A likely section for each "Not placed" item, to pre-select in "Move to…".
-    for (const u of unassigned) u.likely_section ??= likelySectionFor(transcript, u.text, guard.sections);
-
-    for (const key of SECTION_KEYS) {
-      const raw = joinText(templateText.get(key), guard.sections[key]);
-      if (raw) {
-        rawText.set(key, raw);
-        heard.set(key, joinText(templateHeard.get(key), guard.sections[key]));
-      }
+    // 6. Not placed: only what the Segmenter said is not report content.
+    for (const a of assignments) {
+      if (a.section !== NOT_PLACED || consumed.has(a.segment_id)) continue;
+      consumed.add(a.segment_id);
+      const text = segments.get(a.segment_id)!.text;
+      if (!isFillerOnly(text)) unassigned.push({ text, reason: a.reason || "not report content", likely_section: a.second_choice });
     }
   }
 
-  const keys = SECTION_KEYS.filter((k) => rawText.has(k));
-  const biopsyForAI = input.biopsyNo ?? biopsy.number;
+  const assignmentOf = new Map(assignments.map((a) => [a.segment_id, a]));
 
-  /* 2. Cleaner: one call for every section ---------------------------- */
+  /* 7. Per-section segments ------------------------------------------ */
 
-  const cleanerInputs: CleanerInput[] = keys.map((key) => ({
+  type Piece = { id: string; raw: string; assignment: Assignment | null };
+  const pieces = new Map<string, Piece[]>();
+  for (const key of keys) {
+    const list: Piece[] = [];
+    const tpl = templateFill.get(key);
+    if (tpl) list.push({ id: `t_${key}`, raw: tpl.filled, assignment: null });
+    for (const id of order) {
+      const a = assignmentOf.get(id);
+      if (!a || consumed.has(id) || a.section !== key) continue;
+      list.push({ id, raw: segments.get(id)!.text, assignment: a });
+    }
+    if (list.length) pieces.set(key, list);
+  }
+  const cleanKeys = keys.filter((k) => pieces.has(k));
+
+  const lowWords = new Map<string, LowConfidenceWord>();
+  for (const w of input.lowConfidence ?? []) lowWords.set(normWord(w.word), w);
+  const lowFor = (key: string) =>
+    [...new Set(pieces.get(key)!.flatMap((p) => p.raw.split(/\s+/)).filter((w) => lowWords.has(normWord(w))).map(normWord))];
+
+  /* 8. Cleaner: one call for every section ---------------------------- */
+
+  const cleanerInputs: CleanerSectionInput[] = cleanKeys.map((key) => ({
     key,
-    mode,
-    existingText: existing(key),
-    rawText: rawText.get(key)!,
+    lowConfidence: lowFor(key),
+    segments: pieces.get(key)!.map((p) => ({ id: p.id, text: p.raw })),
   }));
-  const cleaned = new Map<SectionKey, CleanerOutput["sections"][number]>();
+  const cleanedSections = new Map<string, CleanerOutput["sections"][number]>();
   let cleanerDebug: unknown = null;
 
-  const clean = async (inputs: CleanerInput[]) => {
+  const clean = async (inputs: CleanerSectionInput[]) => {
     const { data, usage: u } = await callClaude({
       step: "cleaner",
       model: models.main,
       effort: "medium",
       fixedPrompt: CLEANER_SYSTEM,
-      labContext: cleanerLabContext(lab),
-      userMessage: cleanerUserMessage(biopsyForAI, inputs),
-      schema: CleanerSchema,
+      labContext: cleanerLabContext(rt, lab),
+      userMessage: cleanerUserMessage(input.biopsyNo ?? biopsy.number, inputs),
+      schema: cleanerSchema(keys),
     });
     usage.push(u);
     const asked = new Set(inputs.map((i) => i.key));
-    // Sections the Cleaner wasn't asked for are ignored: their words are
-    // still in their own section's raw text.
-    for (const s of data.sections) if (asked.has(s.section_key) && !cleaned.has(s.section_key)) cleaned.set(s.section_key, s);
+    for (const s of data.sections) if (asked.has(s.section_key) && !cleanedSections.has(s.section_key)) cleanedSections.set(s.section_key, s);
     return data;
   };
 
@@ -328,8 +309,7 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
       if (!(err instanceof PipelineError)) throw err;
       usage.push(...err.usage);
     }
-    // A section missing from the reply is retried alone, once.
-    for (const ci of cleanerInputs.filter((c) => !cleaned.has(c.key))) {
+    for (const ci of cleanerInputs.filter((c) => !cleanedSections.has(c.key))) {
       try {
         await clean([ci]);
       } catch (err) {
@@ -339,69 +319,127 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
     }
   }
 
-  /* 3. Code checks per section --------------------------------------- */
+  /* 9. Assemble each section: text, suggestions, code checks ---------- */
 
-  const results = new Map<SectionKey, SectionResult>();
-  for (const ci of cleanerInputs) {
-    const key = ci.key;
-    const before = mode === "append" ? existing(key) : "";
-    const c = cleaned.get(key);
-    let text: string;
-    if (c) {
-      text = c.text;
-      for (const m of c.misplaced) {
-        if (!m.text.trim()) continue;
-        const likely = asSectionKey(m.likely_section);
-        unassigned.push({
-          text: m.text,
-          reason: likely ? `seems to belong in ${SECTION_NAMES[likely]}` : `said in ${SECTION_NAMES[key]}, but seems to belong elsewhere`,
-          likely_section: likely,
-        });
+  const results = new Map<string, SectionResult>();
+  const newParts = new Map<string, { raw: string; cleaned: string }>();
+
+  for (const key of cleanKeys) {
+    const list = pieces.get(key)!;
+    const reply = cleanedSections.get(key);
+    const cleanedById = new Map((reply?.segments ?? []).map((s) => [s.segment_id, s.text]));
+    let missing = 0;
+
+    const base = mode === "append" ? existing(key).trim() : "";
+    let text = base;
+    const spans = new Map<string, { start: number; end: number; text: string }>();
+    for (const p of list) {
+      let piece = cleanedById.get(p.id);
+      if (piece === undefined) {
+        missing++;
+        piece = p.raw;
       }
-      const code = runReportChecks(ci.rawText, text, before);
-      for (const i of code.issues) addIssue(key, { source: "code", type: i.type, message: i.message, detail: i.detail });
-    } else {
-      // Never drop it: show the raw dictation and ask for review.
-      text = mode === "append" && before.trim() ? `${before}\n${ci.rawText}` : ci.rawText;
+      piece = piece.trim();
+      if (!piece) continue;
+      const sep = text && !text.endsWith("\n") ? " " : "";
+      const start = text.length + sep.length;
+      text = text + sep + piece;
+      spans.set(p.id, { start, end: start + piece.length, text: piece });
+    }
+    if (missing) {
       addIssue(key, {
         source: "pipeline",
         type: "NOT_CLEANED",
-        message: "The Cleaner didn't return this section, so it shows the raw dictation.",
+        message: "Part of this section wasn't cleaned, so it shows the words as heard.",
       });
     }
+
+    const rawNew = list.map((p) => p.raw).join(" ");
+    const cleanedNew = list.map((p) => spans.get(p.id)?.text ?? "").filter(Boolean).join(" ");
+
+    // Suggestions: kept ones (append mode), the Cleaner's, placement, template blanks.
+    const suggestions: Suggestion[] =
+      mode === "append" ? rebase(text, input.existingState?.[key]?.suggestions ?? []) : [];
+    for (const s of reply?.suggestions ?? []) {
+      const span = spans.get(s.segment_id);
+      if (!span || !s.current_text.trim() || s.current_text.trim() === s.suggested_text.trim()) continue;
+      let at = span.text.indexOf(s.current_text);
+      if (at < 0) at = span.text.toLowerCase().indexOf(s.current_text.toLowerCase());
+      if (at < 0) continue;
+      const start = span.start + at;
+      suggestions.push({
+        id: newSuggestionId(),
+        section_key: key,
+        start,
+        end: start + s.current_text.length,
+        current_text: text.slice(start, start + s.current_text.length),
+        suggested_text: s.suggested_text,
+        kind: s.kind,
+        reason: s.reason,
+        confidence: s.confidence,
+      });
+    }
+    for (const p of list) {
+      const a = p.assignment;
+      const span = spans.get(p.id);
+      if (!a || !span || a.confidence === "high" || !a.second_choice) continue;
+      suggestions.push({
+        id: newSuggestionId(),
+        section_key: key,
+        start: span.start,
+        end: span.end,
+        current_text: span.text,
+        suggested_text: span.text,
+        kind: "placement",
+        reason: `Could also be ${sectionLabel(rt, a.second_choice).toLowerCase()}. Placed here because: ${a.reason.replace(/\.$/, "")}.`,
+        confidence: a.confidence,
+        target_section: a.second_choice,
+        raw_text: p.raw,
+      });
+    }
+    for (const m of text.slice(base.length).matchAll(/\[([^\[\]]+)\]/g)) {
+      const start = base.length + m.index!;
+      suggestions.push({
+        id: newSuggestionId(),
+        section_key: key,
+        start,
+        end: start + m[0].length,
+        current_text: m[0],
+        suggested_text: "",
+        kind: "template_blank",
+        reason: `Type the ${m[1].trim()}`,
+        confidence: "low",
+      });
+    }
+
+    for (const i of runReportChecks(rawNew, cleanedNew).issues) {
+      addIssue(key, { source: "code", type: i.type, message: i.message, detail: i.detail });
+    }
+
+    const previousSource = input.existingState?.[key]?.check_source ?? base;
+    const tpl = templateFill.get(key);
     results.set(key, {
       section_key: key,
       mode,
       expected_text: existing(key),
-      raw_transcript: heard.get(key) ?? ci.rawText,
+      raw_transcript: joinText(tpl?.heard, list.filter((p) => p.assignment).map((p) => p.raw).join(" ")),
       text,
-      ai_flags: [
-        ...(c?.flags ?? []),
-        // Gentle flag (underlined, not Needs review) on the first few words.
-        ...(c && meaningPlaced.has(key) && text.trim()
-          ? [{ text: text.trim().match(/^\S+(?:\s+\S+){0,3}/)![0], reason: PLACED_BY_MEANING }]
-          : []),
-      ],
+      check_source: joinText(mode === "append" ? previousSource : "", rawNew),
+      suggestions: suggestions.sort((a, b) => a.start - b.start),
+      auto_changes: (reply?.changes ?? []).map((c): AutoChange => ({ from: c.from, to: c.to, type: c.type })),
+      ai_flags: [],
       check_issues: [],
       needs_review: false,
     });
+    newParts.set(key, { raw: rawNew, cleaned: cleanedNew });
   }
 
-  /* 4. Checker: one call for every cleaned section -------------------- */
+  /* 10. Checker: one call for every cleaned section ------------------- */
 
-  const checkerInputs: CheckerInput[] = keys
-    .filter((k) => cleaned.has(k))
-    .map((key) => {
-      const before = mode === "append" ? existing(key).trim() : "";
-      return {
-        key,
-        // In append mode the existing text counts as already said.
-        rawText: before ? `${before}\n${rawText.get(key)!}` : rawText.get(key)!,
-        cleanedText: results.get(key)!.text,
-        misplaced: cleaned.get(key)!.misplaced.map((m) => m.text),
-      };
-    });
-  const checked = new Map<SectionKey, { ok: boolean; issues: SectionIssue[] }>();
+  const checkerInputs: CheckerInput[] = cleanKeys
+    .filter((k) => cleanedSections.has(k) && newParts.get(k)!.cleaned)
+    .map((key) => ({ key, rawText: newParts.get(key)!.raw, cleanedText: newParts.get(key)!.cleaned }));
+  const checked = new Map<string, { ok: boolean; issues: SectionIssue[] }>();
   let checkerDebug: unknown = null;
 
   if (checkerInputs.length) {
@@ -413,7 +451,7 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
         fixedPrompt: CHECKER_SYSTEM,
         labContext: checkerLabContext(lab),
         userMessage: checkerUserMessage(checkerInputs),
-        schema: CheckerSchema,
+        schema: checkerSchema(keys),
       });
       usage.push(u);
       checkerDebug = data;
@@ -438,17 +476,14 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
 
   for (const ci of checkerInputs) {
     const c = checked.get(ci.key);
-    if (!c) {
-      addIssue(ci.key, { source: "pipeline", type: "NOT_CHECKED", message: "The Checker didn't check this section." });
-    } else {
+    if (!c) addIssue(ci.key, { source: "pipeline", type: "NOT_CHECKED", message: "The Checker didn't check this section." });
+    else {
       for (const i of c.issues) addIssue(ci.key, i);
-      if (!c.ok && !c.issues.length) {
-        addIssue(ci.key, { source: "checker", type: "NOT_OK", message: "The Checker marked this section as not ok." });
-      }
+      if (!c.ok && !c.issues.length) addIssue(ci.key, { source: "checker", type: "NOT_OK", message: "The Checker marked this section as not ok." });
     }
   }
 
-  /* 5. needs_review = any issue from any check ------------------------ */
+  /* 11. needs_review = any issue from any check ----------------------- */
 
   for (const r of results.values()) {
     r.check_issues = issues.get(r.section_key) ?? [];
@@ -458,9 +493,14 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
   return {
     biopsy,
     sections: [...results.values()],
-    // Single filler words ("with", "and", "um") are not worth a "Not placed" item.
     unassigned: unassigned.filter((u) => u.text.trim() && !isFillerOnly(u.text)),
     usage,
-    debug: { splitter: splitterDebug, cleaner: cleanerDebug, checker: checkerDebug },
+    debug: {
+      segments: segmentation,
+      segmenter: segmenterDebug,
+      assignments,
+      cleaner: cleanerDebug,
+      checker: checkerDebug,
+    },
   };
 }

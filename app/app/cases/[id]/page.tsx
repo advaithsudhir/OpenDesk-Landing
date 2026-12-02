@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { canEditContent, getAppContext } from "@/lib/app/context";
-import { SECTION_ORDER, type SectionKey } from "@/lib/app/format";
+import { getReportType, sectionKeys } from "@/config/report-types";
+import type { Suggestion } from "@/lib/pipeline/suggestions";
 import CaseView, { type CaseSection, type UnplacedItem } from "../../components/CaseView";
 import NoLab from "../../components/NoLab";
 
@@ -14,12 +15,12 @@ export default async function CasePage({ params }: { params: Promise<{ id: strin
   const [caseRes, sectionsRes, unplacedRes, membersRes] = await Promise.all([
     supabase
       .from("cases")
-      .select("id, lab_id, biopsy_no, specimen_label, status, edited_after_sending")
+      .select("*") // "*": works before and after the report_type migration
       .eq("id", id)
       .maybeSingle(),
     supabase
       .from("case_sections")
-      .select("id, section_key, text, ai_flags, check_issues, needs_review, last_edited_by, last_edited_at")
+      .select("*")
       .eq("case_id", id),
     supabase
       .from("unplaced_text")
@@ -31,13 +32,15 @@ export default async function CasePage({ params }: { params: Promise<{ id: strin
   ]);
   if (!caseRes.data) notFound();
 
-  const sections = SECTION_ORDER.map((key) => sectionsRes.data?.find((s) => s.section_key === key))
+  const reportType = getReportType(caseRes.data.report_type);
+  const sections = sectionKeys(reportType).map((key) => sectionsRes.data?.find((s) => s.section_key === key))
     .filter(Boolean)
     .map((s) => ({
       id: s!.id,
-      section_key: s!.section_key as SectionKey,
+      section_key: s!.section_key as string,
       text: s!.text ?? "",
       flags: (s!.ai_flags ?? []) as CaseSection["flags"],
+      suggestions: (s!.suggestions ?? []) as Suggestion[],
       issues: (s!.check_issues ?? []) as CaseSection["issues"],
       needs_review: !!s!.needs_review,
       last_edited_by: s!.last_edited_by,

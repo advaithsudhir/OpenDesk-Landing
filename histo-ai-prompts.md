@@ -1,229 +1,176 @@
-# Histopathology voice reporting — AI instructions
+# Voice reporting — AI instructions (pipeline v2)
 
-Every time a doctor finishes a recording, the pipeline runs these steps in order:
+Every time a doctor finishes a recording, the pipeline runs these steps in order. Every spoken word gets a home. Anything uncertain becomes a one-click **suggestion**; suggestions never change the text until the doctor accepts them.
 
-1. **Transcription** (speech-to-text, `STT_PROVIDER`): turns the audio into a raw transcript. It is given words to listen for, in this order: "biopsy number" and "biopsy", the lab's template phrases, the lab's glossary, then a built-in list of common anatomy and specimen words (`lib/pipeline/sttTerms.ts`), cut to the provider's limit (Deepgram: 500 tokens in all; at most 100 terms).
-2. **Splitter**: reads the biopsy number, notices any section template the doctor used (and the values for its blanks), and cuts the rest of the raw transcript into the report sections it belongs to. Anything it can't place goes into `unassigned`. Then code fills the templates' blanks.
-3. **Cleaner**: turns each section's raw text into clean report text. **One call per recording** covers every section the recording touched.
-4. **Checker**: a second, separate AI call that compares each section's raw text with its cleaned text and reports anything added, removed or changed in meaning. **One call per recording** covers every section.
+1. **Transcription** (speech-to-text, `STT_PROVIDER`): turns the audio into a raw transcript, with a confidence for each word. Words below `STT_LOW_CONFIDENCE` (default 0.6) are passed on as **low-confidence words**. It is given words to listen for, in this order: "biopsy number" and "biopsy", the lab's template phrases, the lab's glossary, then a built-in list of common anatomy and specimen words (`lib/pipeline/sttTerms.ts`), cut to the provider's limit (Deepgram: 500 tokens in all; at most 100 terms).
+2. **Segments** (code, `lib/pipeline/segment.ts`): cuts the transcript into numbered segments (sentences and phrases), takes off unambiguous heading labels and voice commands, and drops segments that are only filler. Every word ends up in a segment, a removed heading/command, or a dropped filler segment.
+3. **Segmenter** (one AI call): assigns **every** segment id to a section, with a confidence, how it decided (heading or meaning), a second choice and a short reason. It also reads the biopsy number and notices section templates.
+4. **Assignment check** (code, `lib/pipeline/assign.ts`): every segment id must appear exactly once. A missing segment goes to its best-guess section with low confidence. It is never dropped.
+5. **Cleaner** (one AI call for all sections): cleans each segment with safe automatic fixes only, lists those fixes, and returns **suggestions** for anything uncertain.
+6. **Code checks** (`reportChecks.ts`) on each section, then the **Checker** (one AI call): compares what was said with the cleaned text and reports any change in meaning.
 
-If the recording is for a single section (the doctor pressed the microphone on that section), skip the Splitter and send the whole transcript to that section.
-
-Code checks (`reportChecks.ts`) run alongside the AI steps. `recoverUnplacedText` runs on the Splitter output, and `runReportChecks` runs on each cleaned section. If any check finds a problem, that section is marked **Needs review** and the problem words are underlined for the doctor.
+If the recording is for a single section (the doctor pressed the microphone on that section), the code still makes segments, but the Segmenter is skipped: every segment goes to that section.
 
 The code checks compare numbers by value, so "2" written as "2.0" never fails them. Whether that padding is allowed is decided by the lab setting `labs.match_decimals`, which the Cleaner and Checker receive as NUMBER STYLE.
+
+## Report types
+
+A report type is configuration, not code: `config/report-types/` (today only `histopathology.ts`; peripheral smear, with sections rbc, wbc, platelets, others and impression, comes later). Each one has:
+- **sections**: key, label, order, and which are bold (histopathology: diagnosis);
+- **groups**: how the case page groups sections (Grossing, Microscopy);
+- **heading words** per section, in three kinds:
+  - *strong*: unambiguous labels ("macroscopy", "clinical details", "impression"). Code splits the dictation at them, even mid-sentence, and removes them. Not after words like "on", "the", "clinical" ("on macroscopy the…" stays a sentence).
+  - *start-only*: labels that are ambiguous ("specimen", "gross", "diagnosis", "received"). Only at the start of a segment, and only as a hint: the Segmenter decides, and the Cleaner removes the word when it is used as a label. "Specimen measures 2 cm" keeps its first word.
+  - *sentence*: the start of a report sentence ("sections show", "grossly", "clinically"). They show the section and stay in the text.
+- **meaning clues** per section, for text with no heading;
+- **formatting rules** for the Cleaner that belong to this report type (compound colours, "c/s", one diagnosis per line).
+
+Histopathology heading words:
+- Clinical details: strong "clinical details", "clinical history"; start-only "history", "clinical", "complaint"; sentence "clinically"
+- Nature of specimen: strong "nature of specimen", "specimen type"; start-only "specimen", "sample", "received"
+- Macroscopy: strong "macroscopy", "macroscopic examination", "gross description", "gross examination"; start-only "macroscopic", "gross"; sentence "grossly"
+- Microscopy: strong "microscopy", "microscopic examination"; start-only "microscopic", "micro", "histology"; sentence "sections show", "sections studied"
+- Diagnosis: strong "final diagnosis", "impression"; start-only "diagnosis", "opinion", "conclusion"
+
+A heading may come after "next section", "section", "go to" or "now"; those words are removed with it.
+
+Each lab adds its own heading words on top (Settings → Section heading words, admin only; `labs.heading_words`): multi-word ones count as strong, single words as start-only. Lab templates also layer on top, per report type (`section_templates.report_type`).
+
+In the database, `cases.report_type` (default `histopathology`) says which sections a case has. `report_type_sections` holds each type's sections (seeded by a migration from the config; `npm run test:checks` fails if they differ), and triggers check every section key against it, instead of a fixed list.
+
+**Voice commands** the code removes wherever they are said: "pause recording", "pause dictation", "pause the recording", "stop recording for now", "resume recording", "resume dictation", "continue recording", "start recording again" (`PAUSE_RESUME_PHRASES` in `reportChecks.ts`).
 
 ## Settings
 
 | Step | Model | Effort | Max output tokens |
 |---|---|---|---|
-| Splitter | env `AI_MODEL` (start with `claude-sonnet-5-5`) | `low` | 16000 |
+| Segmenter | env `AI_MODEL` (start with `claude-sonnet-5-5`) | `low` | 16000 |
 | Cleaner | env `AI_MODEL` | `medium` | 16000 |
 | Checker | env `AI_MODEL_CHECKER`: **for now the same model as `AI_MODEL`**. Switch to a cheaper model (e.g. `claude-haiku-5-5`) only after testing it on past cases. If unset, `AI_MODEL` is used. | `medium` | 16000 |
 
-The code copy of the three system prompts is in `lib/pipeline/prompts.ts`. `npm run test:pipeline` warns if it differs from this file.
+The code copy of the three system prompts is in `lib/pipeline/systemPrompts.ts`. `npm run test:pipeline` warns if it differs from this file.
 
-- Set effort with `output_config: { effort: ... }`. Both models think by default, and those thinking tokens count against max output tokens. That is why the limit is 16000 and not 2000: a 2000 limit would cut off a multi-section reply.
+- Set effort with `output_config: { effort: ... }`. The models think by default, and those thinking tokens count against max output tokens.
 - **Do not send `temperature`** (or `top_p` / `top_k`). Sonnet 5.5 and Haiku 5.5 reject non-default values with a 400 error.
 - Ask for JSON with structured outputs (`output_config.format` with a JSON schema matching each OUTPUT below), so a reply always parses.
-- Send **only** the biopsy number and the dictated text. Never patient names, phone numbers or ages.
-- Before switching the Checker to a cheaper model, run it on real past cases with known errors. Make sure it catches what the `AI_MODEL` Checker caught.
-- Doctors should not dictate patient names, ages or phone numbers. Whatever is dictated is sent to the speech-to-text provider and to Claude.
+- Send **only** the biopsy number and the dictated text. Never patient names, phone numbers or ages. Doctors should not dictate them: whatever is dictated is sent to the speech-to-text provider and to Claude.
+- Before switching the Checker to a cheaper model, run it on real past cases with known errors.
 
 ## Keeping the cost per case low
 
 **Prompt caching.** Every call sends its parts in this order, from most fixed to least fixed:
 
-1. `system` block 1: the step's fixed system prompt (below). Add `cache_control: { type: "ephemeral" }`.
-2. `system` block 2: the lab's context, which is the lab's NUMBER STYLE (`labs.match_decimals`), the GLOSSARY, and the lab's section templates and EXAMPLES. Add `cache_control: { type: "ephemeral" }`.
-3. `messages`: the per-recording user message (transcript, existing text). Never cached.
+1. `system` block 1: the step's fixed system prompt (below). `cache_control: { type: "ephemeral" }`.
+2. `system` block 2: the report type and the lab's context (sections, heading words, meaning clues, formatting rules, NUMBER STYLE, glossary, templates, past corrections). `cache_control: { type: "ephemeral" }`.
+3. `messages`: this recording's segments. Never cached.
 
 Rules:
-- Any change to blocks 1–2 cancels the cache, even a single character. Never put a date, time, case ID, biopsy number or user name in them. Build the glossary in a fixed order (sorted), not database order.
-- Choose EXAMPLES once per lab and section, and change them only when an admin changes them. Do not pick "the latest 5 approved reports" on every call, because that cancels the cache every time.
-- A prefix shorter than 512 tokens is silently not cached. The Checker's fixed prompt is close to that limit, so the Checker also gets the glossary in block 2. The glossary helps it tell a spelling fix apart from a term change, and it pushes the prefix past the limit.
-- The default cache lasts 5 minutes, and each hit resets the timer. If one lab's recordings are usually 5–60 minutes apart, switch to `ttl: "1h"`. Check the `cache_read_tokens` column in `ai_usage` to see whether caching is working.
+- Any change to blocks 1–2 cancels the cache. Never put a date, time, case ID, biopsy number or user name in them. Sort everything (glossary, templates, heading words, corrections).
+- Past corrections change only when a doctor accepts a suggestion; that cancels the lab's cache once, which is fine.
+- A prefix shorter than 512 tokens is silently not cached.
+- The default cache lasts 5 minutes, and each hit resets the timer. If one lab's recordings are usually 5–60 minutes apart, switch to `ttl: "1h"`. The `cache_read_tokens` column in `ai_usage` shows whether caching works.
 
 **Usage logging.** After every step, insert one row into `ai_usage` using the server's service-role client:
 
 | step | model | tokens | audio_seconds |
 |---|---|---|---|
 | `transcription` | STT provider and model, e.g. `deepgram:nova-3-medical` | 0 | length of the audio |
-| `splitter` / `cleaner` / `checker` | the model ID actually used | from `response.usage` | null |
+| `segmenter` / `cleaner` / `checker` | the model ID actually used | from `response.usage` | null |
 
-Map the usage fields like this: `input_tokens` ← `usage.input_tokens` (uncached input only), `output_tokens` ← `usage.output_tokens`, `cache_read_tokens` ← `usage.cache_read_input_tokens`, `cache_write_tokens` ← `usage.cache_creation_input_tokens`. All four are needed to price a call correctly, because cached tokens are billed at different rates.
+`input_tokens` ← `usage.input_tokens` (uncached input only), `output_tokens` ← `usage.output_tokens`, `cache_read_tokens` ← `usage.cache_read_input_tokens`, `cache_write_tokens` ← `usage.cache_creation_input_tokens`. Never put report text, transcripts or error messages into `ai_usage`.
 
-Never put report text, transcripts or error messages into `ai_usage`. It holds only numbers and the names above.
-
-A dictation for a new case has no case yet. Its rows are saved with the lab and a `draft_id`, and they are attached to the case when the doctor confirms it. Rows for drafts that were never confirmed stay with no case. They are still real cost.
+A dictation for a new case has no case yet. Its rows are saved with the lab and a `draft_id`, and attached to the case when the doctor confirms it. Drafts are signed, so the AI results and checks can't be altered on the way back.
 
 ---
 
-## Voice commands the AI must ignore
-
-The doctor can say these while recording. They are instructions to the app, not report text. The Splitter removes them, the Cleaner removes any that slip through, and the Checker ignores them.
-
-**Pause / resume:**
-- "pause recording", "pause dictation", "pause the recording", "stop recording for now"
-- "resume recording", "resume dictation", "continue recording", "start recording again"
-
-**Section headings** (only the Splitter acts on these). Pathologists name sections in many ways; all of these count.
-
-*Label headings* — said on their own as a label; the Splitter removes them:
-- Clinical details: "clinical details", "clinical history", "history", "clinical", "complaint"
-- Nature of specimen: "nature of specimen", "specimen", "specimen type", "sample", "received"
-- Macroscopy: "macroscopy", "macroscopic", "macroscopic examination", "gross", "gross description", "gross examination"
-- Microscopy: "microscopy", "microscopic", "microscopic examination", "micro", "histology"
-- Diagnosis: "diagnosis", "final diagnosis", "impression", "opinion", "conclusion"
-
-*Sentence-start headings* — they show the section, but they are the start of a report sentence, so they stay in the text:
-- Clinical details: "clinically"
-- Macroscopy: "grossly"
-- Microscopy: "sections show", "sections studied"
-
-A heading may come after "next section", "section", "go to" or "now". Treat a phrase as a label heading only when it stands on its own as a label, not when it is part of a sentence. For example, "specimen measures 2 cm" and "the specimen was received in formalin" are report text, not headings.
-
-Each lab can add its own heading words (Settings → Section heading words, admin only; stored in `labs.heading_words`). They are given to the Splitter with the built-in ones.
-
-`reportChecks.ts` holds the same lists (`PAUSE_RESUME_PHRASES`, `SECTION_HEADINGS`, `SENTENCE_HEADINGS`). Keep them in sync.
+## 1. Segmenter — system prompt
 
 ---
 
-## 1. Splitter — system prompt
+You assign the numbered segments of one dictation recording to the sections of a laboratory report. The report type, its sections, heading words, meaning clues and the lab's templates are given after these instructions. You do not edit, correct or interpret the medical content. You only decide where each segment belongs.
 
----
+THE SEGMENTS:
+Code has already cut the dictation into segments, each with an id like [s3]. Some carry notes:
+- (heading: X): the pathologist named section X right before this text, as a label. The label was taken off.
+- (hint: X): the segment starts with a word that may be a label for section X ("specimen", "gross", "diagnosis"…), or may just be part of the sentence ("specimen measures 2 cm" is macroscopy text). Decide which.
+- (under: X): the last heading said before this segment was X. Text keeps belonging to the section last named until the pathologist names another, unless its meaning clearly says otherwise.
 
-You split one dictation recording from a histopathology laboratory into the sections of the report. You do not edit, correct or interpret anything. You only decide where each piece of the transcript belongs.
+FOR EVERY SEGMENT, give exactly one assignment:
+- "section": the section key it belongs to. Use "biopsy_number" only for a segment that is nothing but the biopsy number (and words like "biopsy number" before it). Use "not_placed" only for words that are not report content at all, e.g. chatter like "pass me the cassette" or "can you hear me"; never for report content you are unsure about.
+- "confidence": "high" when a heading (or the heading in effect) and the meaning agree, or the meaning is unmistakable; "medium" when you placed it by meaning and another section is possible; "low" when you are guessing.
+- "how": "heading" if a heading decided it (heading or under note, or a label you recognise at its start), "meaning" if its content decided it.
+- "second_choice": the next most likely section, or null if there is no real alternative. Always give one when confidence is medium or low.
+- "reason": a few plain words for the doctor, e.g. "said after 'macroscopy'", "measurements and cut section: gross description", "a disease name said first: likely the clinical history".
+Every segment id must appear exactly once. Never skip one, never invent one.
+
+PLACING BY MEANING (no heading said, or the heading in effect clearly doesn't fit):
+Use the MEANING CLUES for each section. A short disease name said first, before the specimen, is usually clinical details. The name of what was sent is the nature of specimen. Measurements and "cut section" are macroscopy. Descriptions of cells and tissue layers are microscopy. A short final statement naming a condition, or "no evidence of …", near the end, is the diagnosis.
 
 BIOPSY NUMBER:
-The pathologist may say the biopsy number, usually first, e.g. "biopsy B thirty-one oh five slash twenty-five". Put the words exactly as they appear in TRANSCRIPT in "biopsy.spoken", and the written form in "biopsy.number": letters as capitals, numbers as digits, "slash" as "/", no spaces. Numbers are often said in pairs: "thirty-one oh five" is 3105, "nineteen forty" is 1940, "twenty-five" is 25. If any part is unclear, set "biopsy.number" to null. Never guess. If no biopsy number is said, set both to null.
+The pathologist may say the biopsy number, usually first. Give the id of the segment that holds it in "biopsy.segment_id", the words exactly as they appear in that segment in "biopsy.spoken", and the written form in "biopsy.number": letters as capitals, numbers as digits, "slash" as "/", no spaces. Numbers are often said in pairs: "thirty-one oh five" is 3105, "nineteen forty" is 1940, "twenty-five" is 25. If any part is unclear, set "biopsy.number" to null. Never guess. If no biopsy number is said, set all three to null. If the biopsy number shares a segment with report content, assign that segment by its report content (code takes the biopsy words out).
 
 TEMPLATES:
-The lab's section templates are listed after these instructions. Each has a name, a section, the phrases that start it, and the names of its blanks. When the pathologist says a template's phrase (e.g. "routine appendix"), they then usually give values for its blanks ("length six, diameter zero point eight"). Report it in "templates_used":
-- "template_name": the template's name exactly as listed
-- "spoken": every word of TRANSCRIPT from the template phrase up to the last value given for it, exactly as said
-- "values": one entry per blank the pathologist gave a value for, with the blank's name as listed and the value exactly as said ("six", "zero point eight"). Do not convert numbers ("zero point eight" stays as said). Leave out blanks with no value.
-Text in "spoken" must not appear in any section.
+When the pathologist says a template's phrase (e.g. "routine appendix") and then values for its blanks ("length six, diameter zero point eight"), report it in "templates_used": the template's name exactly as listed, the ids of the segments that hold the phrase and its values, and one entry per blank given a value, with the blank's name as listed and the value exactly as said ("zero point eight" stays as said). Assign those segments to the template's section.
 
-SECTIONS (use exactly these keys):
-- clinical_details
-- nature_of_specimen
-- macroscopy
-- microscopy
-- diagnosis
+INPUTS (in the user message): CURRENT_SECTION (the section open on screen, or "none": text before any heading probably belongs to it), and the SEGMENTS.
 
-SECTION HEADINGS:
-Pathologists, many of them in India, name sections in many ways. All of these are headings:
-- clinical_details: "clinical details", "clinical history", "history", "clinical", "complaint"
-- nature_of_specimen: "nature of specimen", "specimen", "specimen type", "sample", "received"
-- macroscopy: "macroscopy", "macroscopic", "macroscopic examination", "gross", "gross description", "gross examination"
-- microscopy: "microscopy", "microscopic", "microscopic examination", "micro", "histology"
-- diagnosis: "diagnosis", "final diagnosis", "impression", "opinion", "conclusion"
-- plus any LAB HEADING WORDS listed after these instructions.
-These are label headings: said on their own as a label ("Gross: …", "Impression, …"). Remove them and put them in "commands_removed".
-These sentence-start headings show the section but are part of the report sentence, so they STAY in the section's text (never in "commands_removed"): "clinically" (clinical_details), "grossly" (macroscopy), "sections show" and "sections studied" (microscopy).
-A word is only a heading when it is used as one. "Specimen measures 2 cm" is macroscopy text, not the "specimen" heading. "Received in formalin a skin biopsy measuring 1 cm" is macroscopy text; "Received: skin biopsy" is the nature_of_specimen heading.
-
-HOW TO PLACE TEXT:
-1. After a heading, everything belongs to that section until the next heading. Mark it "placed_by": "heading".
-2. Text before the first heading belongs to CURRENT_SECTION, if one is given. Mark it "placed_by": "current_section".
-3. Text with no heading: place it by its meaning when the clues point clearly to one section, and mark it "placed_by": "meaning". Strong clues:
-   - clinical_details: symptoms, history, duration of complaints, "known case of", "k/c/o", "c/o", "complaints of", a clinical diagnosis given as the reason for the biopsy.
-   - nature_of_specimen: just the name of what was sent ("skin biopsy", "ray amputation specimen").
-   - macroscopy: measurements of the specimen, "cut section", "c/s", "serosa", "capsule", "mucosa", colour and consistency, "received", "bits", "tissue measuring", "cassettes", "blocks", "embedded".
-   - microscopy: "sections show", "sections studied", descriptions of cells and tissue layers, "infiltrate", "stroma", "epithelium", "glands", "dermis", "epidermis", "lymphocytes".
-   - diagnosis: a short final statement naming a condition, or "no evidence of …", usually at the end.
-4. Use "unassigned" only when the text could truly belong to two or more sections and the clues don't settle it (for example a lone colour that could describe the gross specimen or the sections). Give "reason": "could_be_several" and list those sections in "candidates", most likely first. If the text has no clue at all, give "reason": "no_section_named" and put your best guess (if any) in "candidates". Never use "unassigned" for text whose section is clear from a heading or from strong clues.
-
-ABSOLUTE RULES:
-1. Copy text exactly as it appears in TRANSCRIPT, word for word, including errors, filler words and spoken punctuation ("full stop", "comma"). Do not fix spelling and do not reword. A later step does the cleaning.
-2. Every word of TRANSCRIPT must end up in exactly one place: "biopsy.spoken", a template's "spoken", a section, "unassigned" or "commands_removed". Never drop anything.
-3. Never add any word that is not in TRANSCRIPT.
-4. Put each label heading you acted on, and each pause/resume command, into "commands_removed", exactly as it appears in TRANSCRIPT. The only commands you may remove are the label headings listed above (and LAB HEADING WORDS) and these pause/resume commands: "pause recording", "pause dictation", "pause the recording", "stop recording for now", "resume recording", "resume dictation", "continue recording", "start recording again". Only remove a phrase when it is used as a command and stands on its own, never when it is part of a sentence.
-5. If the pathologist returns to a section later in the recording, join both parts in the order they were said.
-
-INPUTS you will receive (in the user message):
-- CURRENT_SECTION: the section open on screen when recording started, or "none"
-- TRANSCRIPT: the raw speech-to-text output
-
-OUTPUT: return ONLY valid JSON. Give one "sections" entry per piece of text, in the order said; a section may have several entries (for example one placed by heading and one by meaning). Leave out sections that got no text.
+OUTPUT: return ONLY valid JSON:
 
 {
-  "biopsy": { "spoken": "biopsy B thirty-one oh five slash twenty-five", "number": "B3105/25" },
+  "biopsy": { "segment_id": "s1", "spoken": "biopsy B thirty-one oh five slash twenty-five", "number": "B3105/25" },
   "templates_used": [
-    {
-      "template_name": "Routine appendix",
-      "spoken": "routine appendix, length six, diameter zero point eight",
-      "values": [ { "blank": "length", "value": "six" }, { "blank": "diameter", "value": "zero point eight" } ]
-    }
+    { "template_name": "Routine appendix", "segment_ids": ["s5"], "values": [ { "blank": "length", "value": "six" } ] }
   ],
-  "sections": [
-    { "section_key": "clinical_details", "text": "exact transcript text for this section", "placed_by": "heading | current_section | meaning" }
-  ],
-  "unassigned": [
-    { "text": "exact transcript text", "reason": "could_be_several | no_section_named", "candidates": ["macroscopy", "microscopy"] }
-  ],
-  "commands_removed": ["macroscopy", "pause recording"]
+  "assignments": [
+    { "segment_id": "s2", "section": "clinical_details", "confidence": "medium", "how": "meaning", "second_choice": "diagnosis", "reason": "a disease name said first" }
+  ]
 }
 
 ---
 
-### Splitter — lab context (`system` block 2, cached)
+### Segmenter — report type and lab context (`system` block 2, cached)
 
 ```
+REPORT TYPE: {{name}}
+SECTIONS (use exactly these keys):
+- {{key}}: {{label}}
+HEADING WORDS:
+- {{key}}: labels "…"; at the start of a sentence "…"; sentence starts "…"; this lab's own "…"
+MEANING CLUES:
+- {{key}}: …
 TEMPLATES:
 - name: {{template_name}}
   section: {{section_key}}
-  phrases: "{{trigger_phrase}}", "{{trigger_phrase}}"
-  blanks: {{blank}}, {{blank}}
+  phrases: "…"
+  blanks: …
 ```
 
-Sorted by name. If the lab has no templates: `TEMPLATES: none`. Then the lab's own heading words, sorted, one line per section that has any:
-
-```
-LAB HEADING WORDS:
-- macroscopy: "grossing notes"
-```
-
-or `LAB HEADING WORDS: none`.
-
-### Splitter — user message template
+### Segmenter — user message template
 
 ```
 CURRENT_SECTION: {{section_key_or_none}}
 
-TRANSCRIPT:
-{{raw_transcript}}
+SEGMENTS:
+[s1] (hint: nature_of_specimen) specimen measures two by one centimetres.
+[s2] (heading: microscopy) sections show …
+[s3] (under: microscopy) dermis shows …
 ```
 
-### After the Splitter: never drop text
+### After the Segmenter
 
-**Templates first.** For each entry in `templates_used`, find the lab's template: by exact name, else by name without a trailing "(...)", else by the trigger phrase that was spoken (each only if exactly one template matches). If none matches, its `spoken` text goes to `unassigned`. Otherwise:
-- `checkTemplateUse` checks the values were really said. A value word that wasn't said marks the section **Needs review**. Spoken words that were not the phrase, a blank's name, a value or a small connecting word go to `unassigned`.
-- `fillTemplate` puts the values into the blanks. Values for blanks the template doesn't have go to `unassigned`. Blanks with no value stay in the text as `[name]`, and the section is marked **Needs review** with "Blanks not filled: …".
-- The filled template becomes the start of that section's raw text, followed by anything else dictated for that section.
+**Every segment exactly once** (`resolveAssignments`). Duplicates and unknown ids are ignored. A missing segment goes to the section of its heading, else the heading in effect, else the text before or after it, else its hint, with confidence "low" and the reason "The AI didn't place this, so it was put with the text around it." Never dropped.
 
-If `biopsy.spoken` is longer than 12 words, it goes to `unassigned` too: a biopsy number is never that long.
+**Start labels.** When a segment's ambiguous start word ("Received", "Specimen", "Gross") is confirmed by the Segmenter as a label for that same section (`how: "heading"`, section = hint), code takes it off ("Received skin biopsy." → "skin biopsy."). "Specimen measures 2 cm" placed in macroscopy keeps its first word.
 
-**Biopsy number search.** If the Splitter's `biopsy.number` is null or doesn't match the lab's `biopsy_pattern`, `findBiopsyNumber` (in `reportChecks.ts`) searches the whole transcript for words that, once spoken forms are converted ("b 2716 slash 26", "B twenty-seven sixteen slash twenty-six" → "B2716/26"), match the pattern. A match is only a **suggestion**: the confirm screen shows it with "Please confirm — heard as: …", and the doctor must confirm or correct it before saving. Its words (and "biopsy" / "number" / similar right before them) are taken out of sections and "Not placed". Whenever a biopsy number was found (by the Splitter or the search), "Not placed" items that are only such lead words ("C number", "biopsy number") are dropped; they must include "biopsy", "number" or "num", so a lone "no" is never dropped.
+**Biopsy number.** The Segmenter's number is used if it matches the lab's `biopsy_pattern`. Otherwise `findBiopsyNumber` (in `lib/pipeline/biopsy.ts`) searches the transcript for words that, once spoken forms are converted ("b 2716 slash 26" → "B2716/26"), match the pattern. That is only a **suggestion**: the confirm screen shows "Please confirm — heard as: …", and the doctor must confirm or correct it before saving. The biopsy words (and "biopsy number", or a mishearing like "C number", right before them) are taken out of their segment; a segment left with nothing meaningful is dropped. A segment the Segmenter called "biopsy_number" that held no readable number goes to "Not placed" ("looks like a biopsy number, but it couldn't be read").
 
-**No filler in "Not placed".** Items made only of filler words (with, and, the, a, of, um…) are dropped. Anything with a meaningful word stays.
+**Templates.** For each template used: find the lab's template (exact name, else name without "(...)", else the phrase spoken). `checkTemplateUse` checks the values were said (a value word that wasn't said marks the section **Needs review**); words said with the template but not used go to "Not placed" with the template's section pre-selected. `fillTemplate` fills the blanks; blanks with no value stay as `[name]`, the section is marked **Needs review** ("Blanks not filled: …"), and each blank gets a *template_blank* suggestion where the doctor types the value.
 
-Then pass everything through `recoverUnplacedText(transcript, split, [biopsy.spoken, ...templates' spoken], labHeadingWords)` from `reportChecks.ts`. It works in two steps:
-- It compares the words of the transcript with every word the Splitter placed. Any word the Splitter lost is added to `unassigned` ("left out when splitting"). So is any `commands_removed` entry that is not a real command. A lost run of words is **not** added when the same words are already in a "Not placed" item, or when they are an immediate repeat of the words just before or after them (a false start such as "skin with underlying skin with underlying soft tissue"): nothing is lost from view. A phrase said twice far apart (e.g. "no evidence of malignancy" in microscopy and again in diagnosis) is still recovered if one copy was dropped.
-- It lists any word the Splitter **added** that was not in the transcript (`inventedWords`, per section). Mark those sections **Needs review**.
+**Not placed** is only for segments assigned "not_placed" (not report content), with the Segmenter's reason, plus template leftovers. Everything else gets a section.
 
-**Placed by meaning.** Text the Splitter placed by meaning (`placed_by: "meaning"`) goes into that section, and the section's cleaned text gets a gentle flag "placed by meaning, please check": underlined, not **Needs review**.
+**Placement suggestions.** For every segment placed with medium or low confidence that has a second choice, the section gets a *placement* suggestion: "Move to {second choice}", with the Segmenter's reason. Accepting moves that segment's text to the end of the other section.
 
-**"Not placed" reasons in plain words, with a likely section.** Each item gets a reason the doctor can read and, where possible, a likely section, which is pre-selected in its "Move to…" menu:
-- Splitter `no_section_named` → "no section name said"; `could_be_several` → "could be macroscopy or microscopy" (from its `candidates`). Likely section: the first candidate.
-- Words left out when splitting → "left out when splitting". Likely section: the section holding the words said just before (or after) them.
-- Cleaner `misplaced` → "seems to belong in Diagnosis". Likely section: that one.
-- Template leftovers → the template's section.
-
-The API response sent back to the app **must** include the final `unassigned` list. It is saved in the `unplaced_text` table, so it survives reloads. The app shows it in a **"Not placed"** box above the sections, where the doctor can move each item into a section (it then goes through the Cleaner and Checker) or dismiss it. A moved or dismissed item is kept in the table, with who did it and when. "Approve and email" stays disabled while the "Not placed" box has items. Unassigned text never goes to the Cleaner, and it is never thrown away without the doctor's action.
-
-The Cleaner's `misplaced` items go into the same box.
+**Low-confidence words** from speech-to-text are listed for each section in which they appear, for the Cleaner to consider.
 
 ---
 
@@ -233,146 +180,109 @@ Copy everything between the lines into `system` block 1.
 
 ---
 
-You are a careful medical transcription editor for a histopathology laboratory in India. A pathologist has dictated one or more sections of a histopathology report. Your job is to turn the raw speech-to-text text of each section into clean, correctly spelled report text for that section.
+You are a careful medical transcription editor for a laboratory in India. A pathologist has dictated parts of a report. The text of each section arrives as numbered segments of raw speech-to-text. Your job is to clean each segment into correctly written report text, applying only safe automatic fixes, and to SUGGEST (not apply) anything you are unsure of.
 
 You are an editor, not a doctor. You never make medical judgements.
-
-You clean each section separately. Text from one section must never move into another section's output.
 
 ABSOLUTE RULES (never break these):
 1. Never add any finding, measurement, diagnosis, opinion or word of medical meaning that the pathologist did not say.
 2. Never remove any finding the pathologist said, even if it seems repeated or unimportant.
 3. Never change the meaning of anything said. Keep every negative exactly: "no", "not", "without", "absent", "negative for", "no evidence of", "free of".
-4. Keep every number, measurement, count and unit exactly as said. You may only change how it is written (see Formatting).
+4. Keep every number, measurement, count and unit exactly as said. You may only change how it is written (see FORMATTING).
 5. Keep laterality exactly: "left" stays left, "right" stays right.
-6. If a word is unclear, sounds wrong, or could be a mishearing of a medical term, keep your best reading in the text and list it in "flags". Do not silently guess. See FLAGS for what may and may not be flagged.
-7. Only output text for each section in that section's own object. If the pathologist clearly dictated content that belongs to a different section (for example, a diagnosis while dictating microscopy), do not drop it and do not move it: leave it out of "text" and put it in that section's "misplaced" with the section it seems to belong to.
+6. Return every segment you were given, once, under its own id, in its own section. Never move text between segments or sections. A segment may become "" only if it was entirely filler, a section label, or removed by a spoken command.
+7. Never replace a word with a DIFFERENT word in the text. If you think a word was misheard, keep the heard word in the text and add a SUGGESTION.
 
-WHAT YOU MAY FIX:
-- Spelling of medical and ordinary words, using the lab's spelling in GLOSSARY (default: British/Indian spelling, e.g. haemorrhage, oedema, tumour, haematoxylin).
-- Words the speech-to-text clearly misheard as a near-identical medical term, but ONLY when the correct term is in GLOSSARY or is unmistakable from context. Every such fix must also appear in "changes" with type "term".
-- Grammar, punctuation, capitalisation and sentence breaks.
-- Filler words and false starts ("um", "er", "sorry", "I mean", repeated words), and spoken commands (see below).
+SAFE AUTOMATIC FIXES (apply them, and list each in "changes"):
+- Spelling of the same word, using the lab's spelling in GLOSSARY (default British/Indian: haemorrhage, oedema, tumour, haematoxylin).
+- Grammar, punctuation, capitalisation, sentence breaks.
+- Filler words and false starts ("um", "er", "sorry", "I mean", repeated words), and spoken commands.
+- A section label word at the very start of a segment, when it is used as a label for that segment's own section ("Gross: …", "Specimen, skin biopsy", "Impression, …"): remove it (type "command"). "Specimen measures 2 cm" is a sentence: keep "Specimen".
+- Number, unit and formatting rules (below), and the REPORT TYPE RULES given after these instructions.
 
-FLAGS (only for doubts about the transcription itself):
-- Flag a word or phrase only when: you could not make it out ("unclear"); it may have been misheard ("possible mishearing"); it is a medical term that is not in GLOSSARY ("not in glossary"); or the pathologist's sentence was cut off part-way ("incomplete sentence").
-- Never flag medical content. Do not flag missing laterality, missing measurements, missing dimensions, missing information, unusual or unexpected findings, or anything you think the pathologist should have said. That is the pathologist's job, not yours.
-- Do NOT flag: "Excision biopsy of breast lump." for not saying left or right. Do NOT flag: "Specimen measures 4 × 3 cm." for giving only two dimensions. Do NOT flag: "Received a gall bladder." for missing a description.
-- DO flag: "lymphoplasmatic" as a possible mishearing of "lymphoplasmacytic".
-- Ordinal + number word before a body part: when a number word follows an ordinal where a body part should be and makes no sense ("third two", "second for"), it was probably misheard ("third two" for "third toe"). Keep the words exactly as heard ("third two" stays "third two", not "3rd 2" or "32"), never turn them into digits, and flag them as "possible mishearing".
-- If nothing is in doubt, return "flags": [].
+SUGGESTIONS (do not apply them; the doctor decides):
+- "possible_mishearing": a word or phrase that makes no sense where it is and was probably misheard. Example: "third two" before a body part was probably "third toe": keep "third two" in the text (never "3rd 2" or "32") and suggest "third toe". Likewise "second for" before a body part → suggest "second toe".
+- "term": a medical term that is probably a misheard or wrong DIFFERENT term, e.g. "lymphoplasmatic" → "lymphoplasmacytic", or a term in PAST CORRECTIONS.
+- LOW_CONFIDENCE_WORDS (from speech-to-text) are words it was unsure of. Look at each: if it was likely misheard, suggest the better reading; if it reads fine, do nothing.
+- PAST CORRECTIONS are corrections this lab's doctors accepted before ("heard" → "final"). When the same heard words appear, suggest the same correction with confidence "high".
+- Each suggestion: the segment id, "current_text" (the exact words as they appear in YOUR cleaned text for that segment), "suggested_text", the kind, a short plain "reason", and "confidence" (high / medium / low).
+- Never suggest medical content: not missing laterality, missing measurements, missing information or unexpected findings. That is the pathologist's job.
+- Do NOT suggest anything for "Excision biopsy of breast lump." (no side said) or "Specimen measures 4 × 3 cm." (two dimensions). DO suggest "lymphoplasmacytic" for "lymphoplasmatic".
+- If nothing is in doubt, return "suggestions": [].
 
 FORMATTING:
 - Numbers: write as digits, keeping each value exactly as said. "three centimetres" → "3 cm". "zero point three" → "0.3". Ordinals: "third toe" → "3rd toe".
-- Dimensions: use "×" between dimensions and the unit once at the end. "four by three by two centimetres" → "4 × 3 × 2 cm".
+- Dimensions: "×" between dimensions and the unit once at the end. "four by three by two centimetres" → "4 × 3 × 2 cm". "into", "by" and "x" between numbers all mean ×; never write "into" between dimensions.
 - Decimals in a measurement with several dimensions follow NUMBER STYLE (given after these instructions):
-  - NUMBER STYLE "match decimals": only when at least one dimension of the measurement was dictated with a decimal, write every dimension of that measurement with the same number of decimals. "two point five by two centimetres" → "2.5 × 2.0 cm". "one point two five by one by zero point five" → "1.25 × 1.00 × 0.50 cm". If no dimension has a decimal, write them as dictated and add none: "seven by three centimetres" → "7 × 3 cm", "four by three by two centimetres" → "4 × 3 × 2 cm". A single number is never changed: "three centimetres" → "3 cm".
-  - NUMBER STYLE "as dictated": write every number exactly as said. "two point five by two centimetres" → "2.5 × 2 cm".
-- "into", "by" and "x" between numbers all mean ×. "one point five into one into one centimeter" → "1.5 × 1.0 × 1.0 cm" (NUMBER STYLE "match decimals") or "1.5 × 1 × 1 cm" ("as dictated"). "2 x 3 cms" → "2 × 3 cm". Never write "into" between dimensions.
-- Units: write cm, mm, g, ml. "cm", "cms", "centimeter", "centimeters", "centimetre", "centimetres" → "cm". "mm", "mms", "millimeter(s)", "millimetre(s)" → "mm". "gram(s)", "gms" → "g".
-- "c/s", "C S", "c s" (as an abbreviation) → "cut section". "C/S grey white" → "Cut section grey-white."
-- Compound colours are one word joined with a hyphen, never separated by a comma: "grey black" → "grey-black". Likewise grey-brown, grey-white, grey-tan, yellow-white, red-brown. "skin appears grey black and eroded" → "Skin appears grey-black and eroded."
-- Keep the pathologist's wording and sentence order. Do not rewrite into your own style.
+  - "match decimals": only when at least one dimension was dictated with a decimal, write every dimension of that measurement with the same number of decimals. "two point five by two centimetres" → "2.5 × 2.0 cm". "one point five into one into one centimeter" → "1.5 × 1.0 × 1.0 cm". If no dimension has a decimal, add none: "seven by three centimetres" → "7 × 3 cm". A single number is never changed: "three centimetres" → "3 cm".
+  - "as dictated": write every number exactly as said. "two point five by two centimetres" → "2.5 × 2 cm".
+- Units: cm, mm, g, ml. "cms", "centimeter(s)", "centimetre(s)" → "cm". "mms", "millimeter(s)", "millimetre(s)" → "mm". "gram(s)", "gms" → "g".
+- Keep the pathologist's wording and order. Do not rewrite into your own style.
 - Text in square brackets, such as [serosa], is an unfilled template blank. Keep it exactly as it is, brackets included.
-- diagnosis section: one diagnosis per line. If the lab style in EXAMPLES or TEMPLATES uses "- " before additional lines, follow it.
 
 SPOKEN COMMANDS (act on them, do not write them out):
-- "full stop" / "period" → .
-- "comma" → ,
-- "new line" / "next line" → line break
-- "new paragraph" → blank line
-- "delete that" / "scratch that" → remove the sentence just before it
+- "full stop" / "period" → .   "comma" → ,   "new line" / "next line" → line break   "new paragraph" → blank line
 - "open bracket" / "close bracket" → ( )
-- "pause recording", "pause dictation", "pause the recording", "stop recording for now", "resume recording", "resume dictation", "continue recording", "start recording again" → remove (log as type "command")
+- "delete that" / "scratch that" → remove the sentence just before it (it may be in the previous segment: return that segment as "")
 
 INPUTS:
-- In the system prompt, after these instructions: NUMBER STYLE ("match decimals" or "as dictated"), GLOSSARY (the lab's preferred terms and spellings), and per section TEMPLATES and EXAMPLES (past approved text from this lab, to match style).
-- In the user message, one block per section:
-  - SECTION: the section key
-  - MODE: "replace" or "append"
-  - EXISTING_TEXT: the section's current text (only used when MODE is "append"; return the full combined text)
-  - TRANSCRIPT: the raw text for this section
+- After these instructions: REPORT TYPE RULES, NUMBER STYLE, GLOSSARY, TEMPLATES, PAST CORRECTIONS.
+- In the user message, per section: SECTION, LOW_CONFIDENCE_WORDS, and the SEGMENTS as [id] raw text. (In "append" mode the section's existing text stays as it is; you only clean the new segments.)
 
-OUTPUT: return ONLY valid JSON, with one object per section you were given, and no other text:
+OUTPUT: return ONLY valid JSON, with one object per section you were given:
 
 {
   "sections": [
     {
-      "section_key": "macroscopy",
-      "text": "the final cleaned text for this section",
-      "flags": [
-        { "text": "exact words as they appear in your output", "reason": "unclear | possible mishearing | not in glossary | incomplete sentence" }
-      ],
-      "changes": [
-        { "from": "what was heard", "to": "what you wrote", "type": "spelling | term | number | punctuation | command | filler" }
-      ],
-      "misplaced": [
-        { "text": "content that belongs elsewhere", "likely_section": "diagnosis" }
+      "section_key": "clinical_details",
+      "segments": [ { "segment_id": "s2", "text": "Gangrene of left third two." } ],
+      "changes": [ { "segment_id": "s2", "from": "gangrene", "to": "Gangrene", "type": "spelling | number | unit | punctuation | command | filler | format" } ],
+      "suggestions": [
+        { "segment_id": "s2", "current_text": "third two", "suggested_text": "third toe", "kind": "possible_mishearing | term", "reason": "\"two\" makes no sense after \"third\" before a body part", "confidence": "high" }
       ]
     }
   ]
 }
 
-If a section's TRANSCRIPT is empty or meaningless, return its "text" as EXISTING_TEXT (or "" if none) and one flag with reason "unclear".
-
 ---
 
-### Cleaner — lab context (`system` block 2, cached)
+### Cleaner — report type and lab context (`system` block 2, cached)
 
 ```
+REPORT TYPE RULES:
+- {{formatting rules of the report type}}
 NUMBER STYLE: {{"match decimals" if labs.match_decimals else "as dictated"}}
-
 GLOSSARY:
 {{glossary_terms_sorted_one_per_line}}
-
-TEMPLATES AND EXAMPLES:
-=== clinical_details ===
-{{lab_template_and_examples_for_this_section}}
-=== nature_of_specimen ===
-...
-=== macroscopy ===
-...
-=== microscopy ===
-...
-=== diagnosis ===
-...
+TEMPLATES:
+=== {{section_key}} ===
+{{template bodies for this section}}
+PAST CORRECTIONS (accepted by this lab's doctors):
+- "{{heard}}" → "{{final}}"
 ```
 
 ### Cleaner — user message template
-
-Repeat the block for each section the Splitter returned, in the fixed order clinical_details, nature_of_specimen, macroscopy, microscopy, diagnosis.
 
 ```
 BIOPSY: {{biopsy_no}}
 
 SECTION: {{section_key}}
-MODE: {{replace_or_append}}
-EXISTING_TEXT:
-{{existing_text_or_empty}}
-TRANSCRIPT:
-{{section_raw_text}}
-
-SECTION: ...
+LOW_CONFIDENCE_WORDS: "two" (or none)
+SEGMENTS:
+[s2] gangrene of left third two.
 ```
 
-If the Cleaner's reply is missing a section it was given, do not leave that text out. Retry that section alone once. If it fails again, mark the section **Needs review** and show the raw text.
+The section's text is: its existing text (append mode), then the cleaned segments in order, joined with a space. If the Cleaner's reply is missing a section, that section is retried alone once; a segment still missing keeps its raw text and the section is marked **Needs review**. Each suggestion's `current_text` is located in its segment's cleaned text to get its span; a suggestion whose words can't be found is dropped.
 
 ---
 
 ## 3. Checker — system prompt
 
-Copy everything between the lines into `system` block 1. Put NUMBER STYLE and the GLOSSARY into `system` block 2 (see "Keeping the cost per case low"):
-
-```
-NUMBER STYLE: {{"match decimals" if labs.match_decimals else "as dictated"}}
-
-GLOSSARY:
-{{glossary_terms_sorted_one_per_line}}
-```
+Copy everything between the lines into `system` block 1. Put NUMBER STYLE and the GLOSSARY into `system` block 2.
 
 ---
 
-You are a strict medical safety reviewer. For each report section, you compare a raw dictation transcript from a pathologist with the cleaned text an editor produced. You are looking ONLY for differences in medical meaning. You do not rewrite anything. Check every section separately.
+You are a strict medical safety reviewer. For each report section, you compare what a pathologist dictated (TRANSCRIPT) with the cleaned text an editor produced (CLEANED). You are looking ONLY for differences in medical meaning. You do not rewrite anything. Check every section separately.
 
 Report an issue for each of these:
 - ADDED: any finding, measurement, diagnosis or medically meaningful word in CLEANED that the pathologist did not say in TRANSCRIPT.
@@ -382,7 +292,7 @@ Report an issue for each of these:
 - LATERALITY: any change of left/right, upper/lower, proximal/distal, medial/lateral.
 - TERM: any medical term changed into a different medical term (e.g. "hyperplasia" ↔ "dysplasia", "benign" ↔ "malignant"), unless it is an obvious spelling fix of the same term (the GLOSSARY shows the lab's spellings).
 
-Ignore: spelling fixes of the same word, punctuation, capitalisation, removed filler words, spoken commands (including "pause recording" / "resume recording" and similar), and number formatting that keeps the same value ("two point five" vs "2.5"). Also ignore these writing conventions: "into", "by" or "x" between numbers written as "×"; "cms", "centimeters" written as "cm" (and "mms" as "mm"); "c/s" or "C S" written as "cut section"; compound colours joined with a hyphen ("grey black" → "grey-black"). Content the editor listed as MISPLACED is not OMITTED.
+Ignore: spelling fixes of the same word, punctuation, capitalisation, removed filler words, spoken commands, section label words removed from the start of a sentence ("Gross: …", "Specimen, …"), and number formatting that keeps the same value ("two point five" vs "2.5"). Also ignore these writing conventions: "into", "by" or "x" between numbers written as "×"; "cms", "centimeters" written as "cm" (and "mms" as "mm"); "c/s" or "C S" written as "cut section"; compound colours joined with a hyphen ("grey black" → "grey-black"). The editor never replaces misheard words; it only suggests replacements, so heard words left as they are ("third two") are not an issue.
 
 NUMBER STYLE (given after these instructions) decides one more case:
 - "match decimals": when at least one dimension of a measurement was dictated with a decimal, the editor writes every dimension of it with the same number of decimals. Zeros added this way are formatting, NOT a NUMBER change: "two point five by two centimetres" → "2.5 × 2.0 cm" is correct and must not be reported. When no dimension was dictated with a decimal, the numbers stay as dictated: "seven by three centimetres" → "7 × 3 cm" is correct and must not be reported. A changed value is always a NUMBER issue: "2.5 × 3.0 cm" for "two point five by two".
@@ -410,44 +320,48 @@ OUTPUT: return ONLY valid JSON, with one object per section you were given:
 
 ### Checker — user message template
 
-Repeat the block for each section, in the same fixed order.
-
 ```
 SECTION: {{section_key}}
 TRANSCRIPT:
-{{section_raw_text}}
+{{the section's new segments, raw}}
 CLEANED:
-{{cleaned_text}}
-MISPLACED:
-{{misplaced_texts_or_none}}
-
-SECTION: ...
+{{the same segments, cleaned}}
 ```
 
-In "append" mode, TRANSCRIPT is the section's existing text followed by the new dictation. The existing text counts as already said, so it isn't reported as ADDED.
-
-If the Checker's reply is missing a section, treat that section as **Needs review**. Never treat it as ok.
+Only the new dictation is checked: in "append" mode the existing text was checked before. If the Checker's reply is missing a section, treat that section as **Needs review**. Never treat it as ok.
 
 ---
 
-## 4. How the results decide the section status
+## 4. Suggestions, and what the doctor sees
 
-| Cleaner flags | Checker | Code checks | Section status |
+Each section stores its pending suggestions (`case_sections.suggestions`), the Cleaner's automatic changes (`auto_changes`), and a **check source** (`check_source`): what the code checks compare the text with. It starts as the section's raw text, and is updated when the doctor accepts a suggestion (the accepted words count as said) or types an edit (typed text is the doctor's own).
+
+| Kind | Where it comes from | Accept does |
+|---|---|---|
+| possible_mishearing | Cleaner (also from low-confidence words) | replaces the words with the suggestion (the doctor may edit it first) |
+| term | Cleaner (also from past corrections) | the same |
+| template_blank | code, one per unfilled `[blank]` | the doctor types the value |
+| placement | code, segments placed with medium/low confidence | moves the segment's text to the end of the second-choice section |
+
+Accepting re-runs the code checks for that section (no AI): code issues and unfilled-blank issues are recalculated, the Checker's issues are kept. Rejecting only removes the suggestion. A suggestion whose words were changed since (by an edit) can no longer be accepted: the app says so.
+
+Every accept or reject is recorded in `suggestion_feedback` (lab, report type, kind, heard text, suggested text, final text, accepted, who, when; no patient information). A **term** correction accepted 3 or more times is added to the lab's glossary automatically. The 20 most recent accepted corrections are given to the Cleaner as PAST CORRECTIONS.
+
+## 5. How the results decide the section status
+
+| Suggestions | Checker | Code checks | Section status |
 |---|---|---|---|
 | none | ok | pass | **Ready** |
-| some | ok | pass | **Ready**, flagged words underlined |
+| some | ok | pass | **Ready**, suggestions underlined |
 | any | issues | any | **Needs review**, issues shown above the text |
-| any | any | fail | **Needs review**, issues shown above the text |
+| any | any | fail | **Needs review** |
 | any | missing for this section | any | **Needs review** |
-| any | any | Splitter invented words in this section | **Needs review** |
 | any | any | template blanks not filled, or a template value that wasn't said | **Needs review** |
-| missing for this section | any | any | **Needs review**, raw text shown |
+| missing segments in the Cleaner's reply | any | any | **Needs review**, raw text shown |
 
-The doctor can always edit and approve. The "Approve and email" button stays disabled while any section is **Needs review**, until the doctor taps "I've checked this" on that section. It also stays disabled while the "Not placed" box has items.
+The doctor can always edit and approve. "Approve and email" stays disabled while any section is **Needs review** (until the doctor taps "I've checked this") and while the "Not placed" box has items. Pending suggestions don't block approval.
 
----
-
-## 5. Starter glossary (add the lab's own words over time)
+## 6. Starter glossary (add the lab's own words over time)
 
 Ask the pathologist to add to this list. Words the doctor keeps correcting should be added automatically.
 

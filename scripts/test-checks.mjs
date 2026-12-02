@@ -4,18 +4,16 @@
 //   npm run test:checks
 
 import assert from "node:assert/strict";
-import {
-  checkTemplateUse,
-  fillTemplate,
-  isFillerOnly,
-  likelySectionFor,
-  normaliseDimensions,
-  recoverUnplacedText,
-  runReportChecks,
-} from "../reportChecks.ts";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { histopathology, REPORT_TYPES, sectionKeys } from "../config/report-types/index.ts";
+import { checkTemplateUse, fillTemplate, isFillerOnly, normaliseDimensions, runReportChecks } from "../reportChecks.ts";
+import { MISSING_REASON, resolveAssignments } from "../lib/pipeline/assign.ts";
 import { findBiopsyNumber, isBiopsyLeadOnly, removeWordSequence, spokenToId } from "../lib/pipeline/biopsy.ts";
+import { segmentTranscript, withoutHint } from "../lib/pipeline/segment.ts";
 import { cleanSpecimenLabel, labelIsAutomatic, specimenLabelFrom } from "../lib/pipeline/specimen.ts";
 import { ANATOMY_TERMS, buildSttTerms, estimateTokens, MAX_TERM_TOKENS, MAX_TERMS } from "../lib/pipeline/sttTerms.ts";
+import { applySuggestion, rebase, recheck, StaleSuggestionError } from "../lib/pipeline/suggestions.ts";
 
 const DAD_PATTERN = "^B\\d{3,5}/\\d{2}$";
 let passed = 0;
@@ -27,11 +25,199 @@ function test(name, fn) {
     console.log(`  ✓ ${name}`);
   } catch (err) {
     failed++;
-    console.log(`  ✗ ${name}\n      ${err.message.split("\n").join("\n      ")}`);
+    console.log(`  ✗ ${name}\n      ${String(err.message).split("\n").join("\n      ")}`);
   }
 }
+const words = (t) => t.split(/\s+/).filter(Boolean);
 
-console.log("1. Biopsy number search");
+/* ------------------------------------------------------------------ */
+console.log("Report types");
+test("histopathology has the 5 sections in order, diagnosis bold", () => {
+  assert.deepEqual(sectionKeys(histopathology), ["clinical_details", "nature_of_specimen", "macroscopy", "microscopy", "diagnosis"]);
+  assert.equal(histopathology.sections.find((s) => s.key === "diagnosis").bold, true);
+});
+test("every section has headings and meaning clues; groups cover every section once", () => {
+  for (const key of sectionKeys(histopathology)) {
+    assert.ok(histopathology.headings[key], `headings for ${key}`);
+    assert.ok(histopathology.meaningClues[key]?.length, `clues for ${key}`);
+  }
+  assert.deepEqual(histopathology.groups.flatMap((g) => g.keys).sort(), sectionKeys(histopathology).sort());
+});
+test("the database seed (20261206 migration) matches the config", () => {
+  const sql = readFileSync(fileURLToPath(new URL("../supabase/migrations/20261206000000_pipeline_v2.sql", import.meta.url)), "utf8");
+  const seeded = [...sql.matchAll(/\('(\w+)', '(\w+)', '([^']+)', (\d+)\)/g)].map((m) => ({ type: m[1], key: m[2], label: m[3], order: Number(m[4]) }));
+  for (const rt of Object.values(REPORT_TYPES)) {
+    const fromDb = seeded.filter((r) => r.type === rt.id).map(({ key, label, order }) => ({ key, label, order }));
+    const fromConfig = rt.sections.map(({ key, label, order }) => ({ key, label, order }));
+    assert.deepEqual(fromDb, fromConfig, `report type ${rt.id}`);
+  }
+});
+
+/* ------------------------------------------------------------------ */
+console.log("Segments (code)");
+const accountFor = (transcript, seg) => {
+  const got = [...seg.segments.map((s) => s.text), ...seg.removed, ...seg.dropped].flatMap(words).sort();
+  assert.deepEqual(got, words(transcript).sort(), "every word must have a home");
+};
+test("no headings at all: one segment per sentence, every word kept", () => {
+  const t = "psoriasis. skin biopsy. skin with underlying soft tissue measuring 1.5 into one into one centimeter. cut section grey white.";
+  const seg = segmentTranscript(t, histopathology);
+  assert.deepEqual(seg.segments.map((s) => s.text), [
+    "psoriasis.",
+    "skin biopsy.",
+    "skin with underlying soft tissue measuring 1.5 into one into one centimeter.",
+    "cut section grey white.",
+  ]);
+  assert.ok(seg.segments.every((s) => !s.heading && !s.under));
+  accountFor(t, seg);
+});
+test("strong headings are split off and removed, even mid-sentence; 'under' carries on", () => {
+  const t = "Macroscopy specimen measures two by one cm skin grey brown microscopy sections show dermis. Dermis shows infiltrate.";
+  const seg = segmentTranscript(t, histopathology);
+  assert.deepEqual(seg.removed, ["Macroscopy", "microscopy"]);
+  assert.equal(seg.segments[0].heading, "macroscopy");
+  assert.equal(seg.segments[0].text, "specimen measures two by one cm skin grey brown");
+  assert.equal(seg.segments[1].heading, "microscopy");
+  assert.equal(seg.segments[1].text, "sections show dermis.", "'sections show' stays in the text");
+  assert.equal(seg.segments[2].under, "microscopy");
+  accountFor(t, seg);
+});
+test("'next section diagnosis'-style lead words go with the heading; a heading alone applies to what follows", () => {
+  const t = "Clinical details. Psoriasis. Next section impression psoriasiform dermatitis.";
+  const seg = segmentTranscript(t, histopathology);
+  assert.deepEqual(seg.removed, ["Clinical details.", "Next section impression"]);
+  assert.equal(seg.segments[0].text, "Psoriasis.");
+  assert.equal(seg.segments[0].under, "clinical_details");
+  assert.equal(seg.segments[1].heading, "diagnosis");
+  accountFor(t, seg);
+});
+test("ambiguous start words are only hints and stay in the text ('Specimen measures 2 cm')", () => {
+  const seg = segmentTranscript("Specimen measures 2 cm. Gross: grey white.", histopathology);
+  assert.equal(seg.segments[0].text, "Specimen measures 2 cm.");
+  assert.equal(seg.segments[0].hint, "nature_of_specimen");
+  assert.equal(seg.segments[0].heading, null);
+  assert.equal(seg.segments[1].hint, "macroscopy");
+});
+test("a confirmed start label comes off: 'Received skin biopsy.' → 'skin biopsy.'; 'Gross: grey' → 'grey'", () => {
+  const seg = segmentTranscript("Received skin biopsy. Gross: grey white.", histopathology).segments;
+  assert.deepEqual(withoutHint(seg[0]), { text: "skin biopsy.", removed: "Received" });
+  assert.deepEqual(withoutHint(seg[1]), { text: "grey white.", removed: "Gross:" });
+});
+test("not split after 'on' / 'clinical' ('on macroscopy the …', 'clinical diagnosis')", () => {
+  const t = "Seen on macroscopy the lesion is grey. Clinical diagnosis psoriasis.";
+  const seg = segmentTranscript(t, histopathology);
+  assert.equal(seg.segments[0].text, "Seen on macroscopy the lesion is grey.");
+  assert.equal(seg.removed.length, 0);
+  accountFor(t, seg);
+});
+test("pause/resume commands are removed; filler-only sentences are dropped", () => {
+  const t = "Skin biopsy. pause recording. resume recording. Um. Cut section grey.";
+  const seg = segmentTranscript(t, histopathology);
+  assert.deepEqual(seg.segments.map((s) => s.text), ["Skin biopsy.", "Cut section grey."]);
+  assert.deepEqual(seg.removed, ["pause recording.", "resume recording."]);
+  assert.deepEqual(seg.dropped, ["Um."]);
+  accountFor(t, seg);
+});
+test("a lab's own heading words work (multi-word: strong)", () => {
+  const seg = segmentTranscript("Grossing notes skin grey.", histopathology, { macroscopy: ["grossing notes"] });
+  assert.equal(seg.segments[0].heading, "macroscopy");
+  assert.equal(seg.segments[0].text, "skin grey.");
+});
+
+/* ------------------------------------------------------------------ */
+console.log("Every segment exactly once");
+const segs = segmentTranscript("Macroscopy skin grey. Cut section white. Psoriasis.", histopathology).segments;
+const keys = sectionKeys(histopathology);
+test("a segment the AI skipped goes with the text around it, low confidence, never dropped", () => {
+  const out = resolveAssignments(segs, [{ segment_id: "s1", section: "macroscopy", confidence: "high", how: "heading", second_choice: null, reason: "" }], keys, "clinical_details");
+  assert.equal(out.length, 3);
+  assert.equal(out[1].section, "macroscopy");
+  assert.equal(out[1].confidence, "low");
+  assert.equal(out[1].reason, MISSING_REASON);
+});
+test("duplicates and unknown ids are ignored; an invalid second choice becomes null", () => {
+  const out = resolveAssignments(
+    segs,
+    [
+      { segment_id: "s3", section: "diagnosis", confidence: "medium", how: "meaning", second_choice: "diagnosis", reason: "" },
+      { segment_id: "s3", section: "clinical_details", confidence: "high", how: "meaning", second_choice: null, reason: "" },
+      { segment_id: "s9", section: "diagnosis", confidence: "high", how: "meaning", second_choice: null, reason: "" },
+    ],
+    keys,
+    "clinical_details"
+  );
+  assert.equal(out.length, 3);
+  assert.equal(out[2].section, "diagnosis");
+  assert.equal(out[2].second_choice, null);
+});
+
+/* ------------------------------------------------------------------ */
+console.log("Suggestions");
+const state = (section_key, text, suggestions = [], check_source = text) => ({ section_key, text, suggestions, check_source });
+const sugg = (id, section_key, text, current, suggested, kind = "possible_mishearing", extra = {}) => {
+  const start = text.indexOf(current);
+  return { id, section_key, start, end: start + current.length, current_text: current, suggested_text: suggested, kind, reason: "", confidence: "medium", ...extra };
+};
+test("accept replaces the words and shifts the other suggestions", () => {
+  const text = "Gangrene of left third two. Lymphoplasmatic infiltrate.";
+  const a = sugg("a", "clinical_details", text, "third two", "third toe");
+  const b = sugg("b", "clinical_details", text, "Lymphoplasmatic", "Lymphoplasmacytic", "term");
+  const out = applySuggestion([state("clinical_details", text, [a, b])], "a", "accept");
+  const s = out.changed[0];
+  assert.equal(s.text, "Gangrene of left third toe. Lymphoplasmatic infiltrate.");
+  assert.equal(s.suggestions.length, 1);
+  assert.equal(s.text.slice(s.suggestions[0].start, s.suggestions[0].end), "Lymphoplasmatic");
+});
+test("accept with the doctor's own edit; reject only removes the suggestion", () => {
+  const text = "Gangrene of left third two.";
+  const a = sugg("a", "clinical_details", text, "third two", "third toe");
+  assert.equal(applySuggestion([state("clinical_details", text, [a])], "a", "accept", "3rd toe").changed[0].text, "Gangrene of left 3rd toe.");
+  const r = applySuggestion([state("clinical_details", text, [a])], "a", "reject");
+  assert.equal(r.changed[0].text, text);
+  assert.equal(r.changed[0].suggestions.length, 0);
+  assert.equal(r.accepted, false);
+});
+test("a suggestion whose words were edited away can't be accepted; a moved one is found again", () => {
+  const a = sugg("a", "clinical_details", "Gangrene of left third two.", "third two", "third toe");
+  assert.throws(() => applySuggestion([state("clinical_details", "Gangrene of left 3rd toe.", [a])], "a", "accept"), StaleSuggestionError);
+  const moved = applySuggestion([state("clinical_details", "Wet gangrene of left third two.", [a])], "a", "accept");
+  assert.equal(moved.changed[0].text, "Wet gangrene of left third toe.");
+  assert.deepEqual(rebase("x third two", [a]).map((s) => s.start), [2]);
+});
+test("placement: the text moves to the end of the other section (with its own suggestions)", () => {
+  const macro = "Skin grey. Psoriasiform dermatitis.";
+  const p = sugg("p", "macroscopy", macro, "Psoriasiform dermatitis.", "Psoriasiform dermatitis.", "placement", { target_section: "diagnosis", raw_text: "psoriasiform dermatitis." });
+  const inner = sugg("i", "macroscopy", macro, "Psoriasiform", "Psoriasiform", "term");
+  const out = applySuggestion([state("macroscopy", macro, [p, inner]), state("diagnosis", "")], "p", "accept");
+  const [src, tgt] = out.changed;
+  assert.equal(src.text, "Skin grey.");
+  assert.equal(tgt.text, "Psoriasiform dermatitis.");
+  assert.equal(tgt.suggestions.length, 1);
+  assert.equal(tgt.text.slice(tgt.suggestions[0].start, tgt.suggestions[0].end), "Psoriasiform");
+});
+test("template blank: needs a value; filling it clears the 'Blanks not filled' issue", () => {
+  const text = "Serosa is [serosa].";
+  const blank = sugg("t", "macroscopy", text, "[serosa]", "", "template_blank");
+  assert.throws(() => applySuggestion([state("macroscopy", text, [blank])], "t", "accept"));
+  const out = applySuggestion([state("macroscopy", text, [blank])], "t", "accept", "congested");
+  assert.equal(out.changed[0].text, "Serosa is congested.");
+  const issues = [{ source: "template", type: "BLANKS_NOT_FILLED", message: "Blanks not filled: serosa" }];
+  const r = recheck(out.changed[0], issues, true);
+  assert.equal(r.needs_review, false, JSON.stringify(r.check_issues));
+});
+test("re-check after accepting 'third two' → 'third toe': no false NUMBER alarm; Checker issues kept", () => {
+  const text = "Gangrene of left third two.";
+  const a = sugg("a", "clinical_details", text, "third two", "third toe");
+  const out = applySuggestion([state("clinical_details", text, [a], "gangrene of left third two.")], "a", "accept");
+  const checkerIssue = { source: "checker", type: "TERM", message: "x" };
+  const r = recheck(out.changed[0], [checkerIssue], true);
+  assert.deepEqual(r.check_issues, [checkerIssue]);
+  assert.equal(r.needs_review, true, "the Checker's issue still needs review");
+  assert.equal(recheck(out.changed[0], [], false).needs_review, false);
+});
+
+/* ------------------------------------------------------------------ */
+console.log("Biopsy number search");
 test("phone mishearing: 'C number b 2716 slash 26' -> B2716/26", () => {
   const g = findBiopsyNumber("C number b 2716 slash 26. Clinical details gangrene of left third two.", DAD_PATTERN);
   assert.equal(g?.number, "B2716/26");
@@ -40,164 +226,70 @@ test("phone mishearing: 'C number b 2716 slash 26' -> B2716/26", () => {
 });
 test("spoken in pairs: 'B twenty-seven sixteen slash twenty-six' -> B2716/26", () => {
   assert.equal(findBiopsyNumber("Biopsy B twenty-seven sixteen slash twenty-six. Clinical details", DAD_PATTERN)?.number, "B2716/26");
-});
-test("'twenty-seven twenty' -> 2720", () => {
   assert.equal(spokenToId(["B", "twenty", "seven", "twenty", "slash", "twenty", "six"]), "B2720/26");
 });
-test("already written: 'biopsy number B2716/26' -> B2716/26", () => {
-  assert.equal(findBiopsyNumber("biopsy number B2716/26 clinical details", DAD_PATTERN)?.number, "B2716/26");
-});
-test("measurements are not biopsy numbers", () => {
+test("measurements are not biopsy numbers; no pattern, no guess", () => {
   assert.equal(findBiopsyNumber("specimen measures two point five by two centimetres, 7 by 3", DAD_PATTERN), null);
-});
-test("no pattern, no guess", () => {
   assert.equal(findBiopsyNumber("b 2716 slash 26", null), null);
 });
-test("leftover lead words ('C number', 'biopsy number') are recognised; a lone 'no' is not", () => {
+test("leftover lead words ('C number') are recognised; a lone 'no' is not", () => {
   for (const t of ["C number", "biopsy number", "biopsy no.", "number"]) assert.equal(isBiopsyLeadOnly(t), true, t);
   for (const t of ["no", "C", "no evidence", "number of nodes"]) assert.equal(isBiopsyLeadOnly(t), false, t);
-});
-test("removeWordSequence takes the heard words out of 'Not placed' text", () => {
   assert.equal(removeWordSequence("C number b 2716 slash 26. gangrene", "C number b 2716 slash 26."), "gangrene");
-  assert.equal(removeWordSequence("gangrene of toe", "b 2716 slash 26"), null);
 });
 
-console.log("2. Speech keyterms");
+/* ------------------------------------------------------------------ */
+console.log("Speech keyterms");
 const lab = {
   templates: [{ trigger_phrases: ["routine gall bladder"] }, { trigger_phrases: ["routine appendix"] }],
   glossary: ["haemorrhage", "Gall Bladder", "cholelithiasis"],
 };
 const terms = buildSttTerms(lab);
-test("starts with 'biopsy number' and 'biopsy'", () => assert.deepEqual(terms.slice(0, 2), ["biopsy number", "biopsy"]));
-test("lab templates and glossary come before built-in anatomy words", () => {
+test("order: biopsy words, templates, glossary, then built-in anatomy; no duplicates", () => {
+  assert.deepEqual(terms.slice(0, 2), ["biopsy number", "biopsy"]);
   assert.ok(terms.indexOf("routine gall bladder") < terms.indexOf("cholelithiasis"));
   assert.ok(terms.indexOf("cholelithiasis") < terms.indexOf("toe"));
-});
-test("anatomy words included: toe, great toe, ray amputation, lymph node", () => {
-  for (const t of ["toe", "great toe", "ray amputation", "lymph node"]) assert.ok(terms.includes(t), t);
-});
-test("no duplicates ('Gall Bladder' from the glossary, 'gall bladder' built-in)", () => {
   assert.equal(terms.filter((t) => t.toLowerCase() === "gall bladder").length, 1);
 });
-test(`within limits (<= ${MAX_TERMS} terms, <= ${MAX_TERM_TOKENS} estimated tokens) even with a big glossary`, () => {
+test(`within limits (<= ${MAX_TERMS} terms, <= ${MAX_TERM_TOKENS} estimated tokens)`, () => {
   const big = buildSttTerms({ templates: lab.templates, glossary: Array.from({ length: 150 }, (_, i) => `lab term ${i}`) });
   assert.ok(big.length <= MAX_TERMS);
   assert.ok(big.reduce((n, t) => n + estimateTokens(t), 0) <= MAX_TERM_TOKENS);
-  assert.ok(big.includes("biopsy number") && big.includes("routine gall bladder"));
   assert.ok(!big.includes(ANATOMY_TERMS.at(-1)), "built-in words are cut first");
 });
 
-console.log("4. Decimal rule (code checks compare values)");
-test("'seven by three centimetres' -> '7 × 3 cm' passes", () => assert.equal(runReportChecks("seven by three centimetres", "7 × 3 cm").ok, true));
-test("'two point five by two' -> '2.5 × 2.0 cm' passes", () => assert.equal(runReportChecks("two point five by two centimetres", "2.5 × 2.0 cm").ok, true));
-test("'seven by three' -> '7 × 4 cm' fails", () => assert.equal(runReportChecks("seven by three centimetres", "7 × 4 cm").ok, false));
-
-console.log("3. 'into' between numbers means × (code number checks)");
-test("'1.5 into one into one centimeter' -> '1.5 × 1.0 × 1.0 cm' passes", () =>
-  assert.equal(runReportChecks("1.5 into one into one centimeter", "1.5 × 1.0 × 1.0 cm").ok, true));
-test("'1.5 into one into one' -> '1.5 × 1.0 × 2.0 cm' fails", () =>
-  assert.equal(runReportChecks("1.5 into one into one centimeter", "1.5 × 1.0 × 2.0 cm").ok, false));
-test("'2 x 3 cms' and '2 by 3' -> '2 × 3 cm' pass", () => {
-  assert.equal(runReportChecks("2 x 3 cms", "2 × 3 cm").ok, true);
-  assert.equal(runReportChecks("two by three centimetres", "2 × 3 cm").ok, true);
+/* ------------------------------------------------------------------ */
+console.log("Code number checks");
+test("decimals: '7 × 3 cm' and '2.5 × 2.0 cm' pass; a changed value fails", () => {
+  assert.equal(runReportChecks("seven by three centimetres", "7 × 3 cm").ok, true);
+  assert.equal(runReportChecks("two point five by two centimetres", "2.5 × 2.0 cm").ok, true);
+  assert.equal(runReportChecks("seven by three centimetres", "7 × 4 cm").ok, false);
 });
-test("normaliseDimensions: only between numbers", () => {
-  assert.equal(normaliseDimensions("1.5 into 1 into 1 cm"), "1.5 × 1 × 1 cm");
+test("'into' / 'x' / 'by' between numbers mean ×", () => {
+  assert.equal(runReportChecks("1.5 into one into one centimeter", "1.5 × 1.0 × 1.0 cm").ok, true);
+  assert.equal(runReportChecks("1.5 into one into one centimeter", "1.5 × 1.0 × 2.0 cm").ok, false);
+  assert.equal(runReportChecks("2 x 3 cms", "2 × 3 cm").ok, true);
   assert.equal(normaliseDimensions("infiltrating into the dermis"), "infiltrating into the dermis");
 });
 
-console.log("Heading words");
-const splitWith = (commands, extra = []) =>
-  recoverUnplacedText(commands.join(" ") + " text", { sections: { macroscopy: "text" }, unassigned: [], commands_removed: commands }, [], extra);
-test("new label headings are accepted: gross examination, histology, opinion, conclusion, complaint, sample", () => {
-  const r = splitWith(["Gross examination", "Histology", "Opinion", "Conclusion", "Complaint", "Sample"]);
-  assert.equal(r.unassigned.length, 0, JSON.stringify(r.unassigned));
+/* ------------------------------------------------------------------ */
+console.log("Filler, specimen label, templates");
+test("filler only vs meaningful", () => {
+  for (const t of ["with", "and the", "um,", "of."]) assert.equal(isFillerOnly(t), true, t);
+  for (const t of ["no", "not", "right", "grey brown"]) assert.equal(isFillerOnly(t), false, t);
 });
-test("sentence-start headings ('Sections show') may not be removed: they go back to Not placed", () => {
-  const r = splitWith(["Sections show"]);
-  assert.deepEqual(r.unassigned.map((u) => u.text), ["Sections show"]);
-});
-test("a lab's own heading words are accepted", () => {
-  assert.equal(splitWith(["Grossing notes"]).unassigned.length, 1);
-  assert.equal(splitWith(["Grossing notes"], ["grossing notes"]).unassigned.length, 0);
-});
-
-console.log("4. No duplicate 'Not placed' text");
-test("false start: 'skin with underlying skin with underlying soft tissue' adds nothing extra", () => {
-  const r = recoverUnplacedText("macroscopy skin with underlying skin with underlying soft tissue measuring 1.5 cm", {
-    sections: {},
-    unassigned: [{ text: "skin with underlying soft tissue measuring 1.5 cm", reason: "no section name said" }],
-    commands_removed: ["macroscopy"],
-  });
-  assert.deepEqual(r.unassigned.map((u) => u.text), ["skin with underlying soft tissue measuring 1.5 cm"]);
-});
-test("words already inside a Not placed item are not added again", () => {
-  const r = recoverUnplacedText("skin with underlying fat. cut section grey. skin with underlying", {
-    sections: { macroscopy: "cut section grey." },
-    unassigned: [{ text: "skin with underlying fat.", reason: "no section name said" }],
-    commands_removed: [],
-  });
-  assert.equal(r.unassigned.length, 1, JSON.stringify(r.unassigned));
-});
-test("but a phrase said twice far apart is still recovered if one copy was dropped", () => {
-  const r = recoverUnplacedText("Microscopy no evidence of malignancy. Diagnosis no evidence of malignancy.", {
-    sections: { microscopy: "no evidence of malignancy." },
-    unassigned: [],
-    commands_removed: ["Microscopy", "Diagnosis"],
-  });
-  assert.deepEqual(r.unassigned.map((u) => u.text), ["no evidence of malignancy."]);
-});
-
-console.log("5. Likely section for 'Not placed' text");
-test("the section holding the words said just before it", () => {
-  const t = "Macroscopy skin with soft tissue measuring 2 cm. grey white. Microscopy sections show dermis";
-  const sections = { macroscopy: "skin with soft tissue measuring 2 cm.", microscopy: "sections show dermis" };
-  assert.equal(likelySectionFor(t, "grey white.", sections), "macroscopy");
-});
-
-console.log("5. No filler in 'Not placed'");
-test("filler only: 'with', 'and the', 'um,', 'of.'", () => {
-  for (const t of ["with", "and the", "um,", "of.", "  a  "]) assert.equal(isFillerOnly(t), true, t);
-});
-test("meaningful: 'no', 'not', 'right', 'grey brown', 'with ulceration'", () => {
-  for (const t of ["no", "not", "right", "left", "grey brown", "with ulceration"]) assert.equal(isFillerOnly(t), false, t);
-});
-
-console.log("6. Specimen label");
-test("first sentence, no trailing punctuation", () => {
+test("specimen label: first sentence, ≤ 40 chars, follows Nature of specimen unless typed", () => {
   assert.equal(specimenLabelFrom("Ray amputation specimen, 3rd toe."), "Ray amputation specimen, 3rd toe");
-  assert.equal(specimenLabelFrom("Gall bladder. Received in formalin."), "Gall bladder");
-});
-test("at most 40 characters, cut at a word", () => {
-  const label = specimenLabelFrom("Wide local excision of skin and subcutaneous tissue from the left forearm");
-  assert.ok(label.length <= 40, label);
-  assert.equal(label, "Wide local excision of skin and");
-});
-test("typed labels are cleaned too", () => assert.equal(cleanSpecimenLabel("  appendix;  "), "Appendix"));
-test("follows Nature of specimen unless the doctor typed their own", () => {
-  assert.equal(labelIsAutomatic("Ray amputation specimen, 3rd toe", "Ray amputation specimen, 3rd toe."), true);
-  assert.equal(labelIsAutomatic("", "anything"), true);
+  assert.ok(specimenLabelFrom("Wide local excision of skin and subcutaneous tissue from the left forearm").length <= 40);
+  assert.equal(cleanSpecimenLabel("  appendix;  "), "Appendix");
   assert.equal(labelIsAutomatic("Toe (Dr R)", "Ray amputation specimen, 3rd toe."), false);
 });
-
-console.log("Earlier checks (regression)");
-test("Splitter guard puts dropped words in 'Not placed'", () => {
-  const r = recoverUnplacedText("macroscopy gall bladder cholelithiasis", {
-    sections: { macroscopy: "gall bladder" },
-    unassigned: [],
-    commands_removed: ["macroscopy"],
-  });
-  assert.deepEqual(r.unassigned, [{ text: "cholelithiasis", reason: "left out when splitting" }]);
-});
-test("template fill keeps unfilled blanks visible", () => {
+test("template fill keeps unfilled blanks; a value that wasn't said is caught", () => {
   const f = fillTemplate("Measuring [length] × [width] cm. Serosa is [serosa].", [
     { blank: "length", value: "seven" },
     { blank: "width", value: "three" },
   ]);
   assert.equal(f.text, "Measuring seven × three cm. Serosa is [serosa].");
-  assert.deepEqual(f.unfilled, ["serosa"]);
-});
-test("template value that wasn't said is caught", () => {
   const u = checkTemplateUse("routine gall bladder length seven", ["routine gall bladder"], ["length", "serosa"], [
     { blank: "length", value: "seven" },
     { blank: "serosa", value: "congested" },

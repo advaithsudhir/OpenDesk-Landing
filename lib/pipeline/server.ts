@@ -11,7 +11,8 @@ import { createClient } from "../supabase/server";
 export { matchesPattern } from "./biopsy";
 import { labelIsAutomatic, specimenLabelFrom } from "./specimen";
 import { buildSttTerms } from "./sttTerms";
-import { PipelineError, SECTION_KEYS, type LabContext, type SectionKey, type UsageRecord } from "./types";
+import { getReportType, sectionKeys, type ReportType } from "../../config/report-types";
+import { PipelineError, type LabContext, type PastCorrection, type SectionKey, type UsageRecord } from "./types";
 
 export type Role = "doctor" | "staff" | "admin";
 
@@ -53,24 +54,57 @@ export async function roleIn(supabase: SupabaseClient, labId: string, userId: st
   return (data?.role as Role | undefined) ?? null;
 }
 
-export async function loadLabContext(supabase: SupabaseClient, labId: string): Promise<LabContext> {
-  const [lab, templates] = await Promise.all([
-    // "*" so this keeps working before the heading_words migration is run.
+/** How many recent accepted corrections the Cleaner gets as examples. */
+const PAST_CORRECTIONS = 20;
+
+/**
+ * The lab's context for one report type: glossary, settings, that type's
+ * templates, and recently accepted corrections. Reads with "*" so it keeps
+ * working whichever migrations have been run.
+ */
+export async function loadLabContext(
+  supabase: SupabaseClient,
+  labId: string,
+  reportType: string = "histopathology"
+): Promise<LabContext> {
+  const [lab, templates, feedback] = await Promise.all([
     supabase.from("labs").select("*").eq("id", labId).single(),
+    supabase.from("section_templates").select("*").eq("lab_id", labId).order("name"),
     supabase
-      .from("section_templates")
-      .select("id, name, trigger_phrases, section_key, body")
+      .from("suggestion_feedback")
+      .select("heard_text, final_text, kind")
       .eq("lab_id", labId)
-      .order("name"),
+      .eq("report_type", reportType)
+      .eq("accepted", true)
+      .in("kind", ["term", "possible_mishearing"])
+      .order("created_at", { ascending: false })
+      .limit(100),
   ]);
   if (lab.error || templates.error) throw new HttpError(500, "Couldn't read the lab's glossary and templates.");
+
+  const seen = new Set<string>();
+  const pastCorrections: PastCorrection[] = [];
+  for (const r of feedback.error ? [] : feedback.data ?? []) {
+    const heard = String(r.heard_text ?? "").trim();
+    const final = String(r.final_text ?? "").trim();
+    const k = `${heard.toLowerCase()}→${final.toLowerCase()}`;
+    if (!heard || !final || heard === final || seen.has(k)) continue;
+    seen.add(k);
+    pastCorrections.push({ heard, final });
+    if (pastCorrections.length >= PAST_CORRECTIONS) break;
+  }
+
+  const keys = new Set(sectionKeys(getReportType(reportType)));
   return {
     labId,
     glossary: (lab.data.glossary as string[] | null) ?? [],
-    templates: templates.data ?? [],
+    templates: (templates.data ?? []).filter(
+      (t) => (t.report_type ?? "histopathology") === reportType && keys.has(t.section_key)
+    ),
     biopsyPattern: (lab.data.biopsy_pattern as string | null) ?? null,
     matchDecimals: (lab.data.match_decimals as boolean | null) ?? true,
     headingWords: (lab.data.heading_words as LabContext["headingWords"] | null) ?? {},
+    pastCorrections,
   };
 }
 
@@ -110,8 +144,9 @@ export async function readAudio(form: FormData): Promise<{ bytes: Uint8Array; mi
   return { bytes: new Uint8Array(await file.arrayBuffer()), mimeType: file.type.split(";")[0].trim() || "application/octet-stream" };
 }
 
-export function parseSectionKey(v: unknown): SectionKey | null {
-  return typeof v === "string" && (SECTION_KEYS as readonly string[]).includes(v) ? (v as SectionKey) : null;
+/** A section key of this report type, or null. */
+export function parseSectionKey(v: unknown, rt: ReportType = getReportType(null)): SectionKey | null {
+  return typeof v === "string" && sectionKeys(rt).includes(v) ? v : null;
 }
 
 /**
@@ -155,7 +190,7 @@ export function errorResponse(err: unknown): NextResponse {
   if (pg?.code === "OD409") return NextResponse.json({ error: pg.message }, { status: 409 });
   if (pg?.code === "23505") return NextResponse.json({ error: "That already exists." }, { status: 409 });
   if (pg?.code === "42501") return NextResponse.json({ error: pg.message || "Not allowed." }, { status: 403 });
-  if (pg?.code === "22023") return NextResponse.json({ error: pg.message }, { status: 400 });
+  if (pg?.code === "22023" || pg?.code === "23514") return NextResponse.json({ error: pg.message }, { status: 400 });
   console.error("API error", { name: err instanceof Error ? err.name : typeof err, code: pg?.code });
   return NextResponse.json({ error: "Something went wrong. Please try again." }, { status: 500 });
 }

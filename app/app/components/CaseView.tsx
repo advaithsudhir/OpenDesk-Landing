@@ -4,17 +4,23 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Fragment, useState } from "react";
 import { ApiError, sendAudio, sendJson, type Unassigned } from "@/lib/app/api";
-import { formatWhen, SECTION_LABELS, SECTION_ORDER, STATUS_LABELS, type SectionKey } from "@/lib/app/format";
+import { getReportType, isBold, sectionKeys, sectionLabel, type ReportType } from "@/config/report-types";
+import { formatWhen, STATUS_LABELS } from "@/lib/app/format";
+import { locate, type Suggestion } from "@/lib/pipeline/suggestions";
 import styles from "../ui.module.css";
 import { ChevronLeft, MicIcon } from "./Icons";
 import ProcessingSheet from "./ProcessingSheet";
 import RecordingSheet, { type Mode } from "./RecordingSheet";
 
+type SectionKey = string;
+
 export type CaseSection = {
   id: string;
   section_key: SectionKey;
   text: string;
+  /** Older cases only. */
   flags: { text: string; reason: string }[];
+  suggestions: Suggestion[];
   issues: { source: string; type: string; message: string; detail?: string[] }[];
   needs_review: boolean;
   last_edited_by: string | null;
@@ -36,12 +42,8 @@ type CaseInfo = {
   specimen_label: string | null;
   status: string;
   edited_after_sending: boolean;
+  report_type?: string | null;
 };
-
-const GROUPS: { title: string; keys: SectionKey[] }[] = [
-  { title: "Grossing", keys: ["clinical_details", "nature_of_specimen", "macroscopy"] },
-  { title: "Microscopy", keys: ["microscopy", "diagnosis"] },
-];
 
 const STATUS_CLASS: Record<string, string> = {
   pending_micro: styles.amber,
@@ -67,6 +69,9 @@ export default function CaseView({
   currentUserId: string;
 }) {
   const router = useRouter();
+  const rt = getReportType(caseInfo.report_type);
+  const label = (k: SectionKey) => sectionLabel(rt, k);
+  const total = rt.sections.length;
   const [recording, setRecording] = useState<Target | null>(null);
   const [processing, setProcessing] = useState<{ title: string; splitting: boolean } | null>(null);
   const [editing, setEditing] = useState<SectionKey | null>(null);
@@ -74,7 +79,7 @@ export default function CaseView({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [openFlag, setOpenFlag] = useState<{ key: SectionKey; index: number } | null>(null);
+  const [openMark, setOpenMark] = useState<string | null>(null);
   const [moveTo, setMoveTo] = useState<Record<string, SectionKey>>({});
   // The likely section is pre-selected, so moving is one tap.
   const moveTarget = (item: UnplacedItem): SectionKey | null => moveTo[item.id] ?? item.likely_section ?? null;
@@ -92,13 +97,13 @@ export default function CaseView({
   const onRecorded = async (audio: Blob, mode: Mode) => {
     const target = recording!;
     setRecording(null);
-    const title = target.kind === "case" ? "Dictate case" : SECTION_LABELS[target.key];
+    const title = target.kind === "case" ? "Dictate case" : label(target.key);
     setProcessing({ title, splitting: target.kind === "case" });
     setError(null);
     setNotice(null);
     try {
       const res = await sendAudio<{
-        sections: { section_key: SectionKey }[];
+        sections: { section_key: SectionKey; suggestions?: unknown[] }[];
         unassigned: Unassigned[];
         biopsy_heard: string | null;
         biopsy_matches_case: boolean | null;
@@ -110,9 +115,11 @@ export default function CaseView({
       const parts: string[] = [];
       parts.push(
         res.sections.length
-          ? `Updated ${res.sections.map((s) => SECTION_LABELS[s.section_key]).join(", ")}.`
+          ? `Updated ${res.sections.map((s) => label(s.section_key)).join(", ")}.`
           : "No report text was heard."
       );
+      const toCheck = res.sections.reduce((n, s) => n + (s.suggestions?.length ?? 0), 0);
+      if (toCheck) parts.push(`${toCheck} suggestion${toCheck === 1 ? "" : "s"} to check (underlined).`);
       if (res.unassigned.length) parts.push(`${res.unassigned.length} not placed — see below.`);
       if (res.biopsy_matches_case === false) {
         parts.push(`You said biopsy ${res.biopsy_heard}, but this case is ${caseInfo.biopsy_no}. Check you're on the right case.`);
@@ -131,7 +138,7 @@ export default function CaseView({
   const startEdit = (s: CaseSection) => {
     setEditing(s.section_key);
     setEditText(s.text);
-    setOpenFlag(null);
+    setOpenMark(null);
   };
 
   const saveEdit = async (s: CaseSection) => {
@@ -161,16 +168,38 @@ export default function CaseView({
     }
   };
 
+  /* ---------- Suggestions ---------- */
+
+  const respond = async (section: CaseSection, s: Suggestion, action: "accept" | "reject", text?: string) => {
+    setBusy(s.id);
+    setError(null);
+    try {
+      const res = await sendJson<{ glossary_added: string | null }>(`/api/sections/${section.id}/suggestions`, "POST", {
+        suggestion_id: s.id,
+        action,
+        text: text ?? null,
+      });
+      setOpenMark(null);
+      if (action === "accept" && s.kind === "placement") setNotice(`Moved to ${label(s.target_section ?? "")}.`);
+      if (res.glossary_added) setNotice(`"${res.glossary_added}" was added to the lab's glossary.`);
+      router.refresh();
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   /* ---------- Not placed ---------- */
 
   const moveItem = async (item: UnplacedItem) => {
     const key = moveTarget(item);
     if (!key) return;
-    setProcessing({ title: SECTION_LABELS[key], splitting: false });
+    setProcessing({ title: label(key), splitting: false });
     setError(null);
     try {
       await sendJson(`/api/unplaced/${item.id}`, "PATCH", { action: "move", section_key: key, mode: "append" });
-      setNotice(`Added to ${SECTION_LABELS[key]}.`);
+      setNotice(`Added to ${label(key)}.`);
       router.refresh();
     } catch (err) {
       fail(err);
@@ -196,8 +225,8 @@ export default function CaseView({
   /* ---------- Approve ---------- */
 
   const approveBlocked =
-    filled < 5
-      ? `${5 - filled} section${5 - filled === 1 ? "" : "s"} still empty.`
+    filled < total
+      ? `${total - filled} section${total - filled === 1 ? "" : "s"} still empty.`
       : reviewCount > 0
         ? `${reviewCount} section${reviewCount === 1 ? " needs" : "s need"} review.`
         : unplaced.length > 0
@@ -232,7 +261,7 @@ export default function CaseView({
 
         <div className={styles.progressWrap}>
           <div className={styles.progressText}>
-            <span id="progress-label">{filled} of 5 complete</span>
+            <span id="progress-label">{filled} of {total} complete</span>
             <span className={STATUS_CLASS[caseInfo.status] ?? ""}>{STATUS_LABELS[caseInfo.status] ?? caseInfo.status}</span>
           </div>
           <div
@@ -240,10 +269,10 @@ export default function CaseView({
             role="progressbar"
             aria-labelledby="progress-label"
             aria-valuemin={0}
-            aria-valuemax={5}
+            aria-valuemax={total}
             aria-valuenow={filled}
           >
-            <div className={styles.progressFill} style={{ width: `${(filled / 5) * 100}%` }} />
+            <div className={styles.progressFill} style={{ width: `${(filled / total) * 100}%` }} />
           </div>
           {caseInfo.specimen_label && <p className={styles.hint}>{caseInfo.specimen_label}</p>}
         </div>
@@ -301,9 +330,9 @@ export default function CaseView({
                       <option value="" disabled>
                         Move to…
                       </option>
-                      {SECTION_ORDER.map((k) => (
+                      {sectionKeys(rt).map((k) => (
                         <option key={k} value={k}>
-                          {SECTION_LABELS[k]}
+                          {label(k)}
                         </option>
                       ))}
                     </select>
@@ -333,7 +362,7 @@ export default function CaseView({
           </section>
         )}
 
-        {GROUPS.map((group) => {
+        {rt.groups.map((group) => {
           const last = lastEdit(group.keys);
           return (
             <section key={group.title} aria-labelledby={`group-${group.title}`}>
@@ -345,17 +374,21 @@ export default function CaseView({
                 {group.keys.map((key) => {
                   const s = byKey.get(key);
                   if (!s) return null;
-                  const label = SECTION_LABELS[key];
                   const isEditing = editing === key;
                   return (
                     <div key={key} className={styles.section}>
                       <div className={styles.sectionHead}>
                         <span className={styles.sectionLabel} id={`label-${key}`}>
-                          {label}
+                          {label(key)}
                         </span>
                         <span className={styles.sectionActions}>
+                          {s.suggestions.length > 0 && !isEditing && (
+                            <span className={styles.amber} style={{ fontSize: 13, marginRight: 4 }}>
+                              {s.suggestions.length} to check
+                            </span>
+                          )}
                           {!isEditing && (
-                            <button type="button" className={styles.textButton} style={{ fontSize: 15 }} onClick={() => startEdit(s)} aria-label={`Edit ${label}`}>
+                            <button type="button" className={styles.textButton} style={{ fontSize: 15 }} onClick={() => startEdit(s)} aria-label={`Edit ${label(key)}`}>
                               Edit
                             </button>
                           )}
@@ -363,7 +396,7 @@ export default function CaseView({
                             type="button"
                             className={styles.textButton}
                             onClick={() => setRecording({ kind: "section", key })}
-                            aria-label={`Dictate ${label}`}
+                            aria-label={`Dictate ${label(key)}`}
                           >
                             <MicIcon size={20} />
                           </button>
@@ -403,12 +436,12 @@ export default function CaseView({
                       {isEditing ? (
                         <div>
                           <label htmlFor={`edit-${key}`} className={styles.srOnly}>
-                            {label} text
+                            {label(key)} text
                           </label>
                           <textarea
                             id={`edit-${key}`}
                             className={styles.textarea}
-                            style={key === "diagnosis" ? { fontWeight: 700 } : undefined}
+                            style={isBold(rt, key) ? { fontWeight: 700 } : undefined}
                             value={editText}
                             onChange={(e) => setEditText(e.target.value)}
                             autoFocus
@@ -430,11 +463,12 @@ export default function CaseView({
                       ) : (
                         <SectionText
                           section={s}
-                          openFlag={openFlag?.key === key ? openFlag.index : null}
-                          onFlag={(index) =>
-                            setOpenFlag(openFlag?.key === key && openFlag.index === index ? null : { key, index })
-                          }
+                          reportType={rt}
+                          openId={openMark}
+                          onOpen={setOpenMark}
                           onEdit={() => startEdit(s)}
+                          onRespond={(sugg, action, text) => respond(s, sugg, action, text)}
+                          busyId={busy}
                         />
                       )}
                     </div>
@@ -465,7 +499,7 @@ export default function CaseView({
 
       {recording && (
         <RecordingSheet
-          title={recording.kind === "case" ? "Dictate case" : SECTION_LABELS[recording.key]}
+          title={recording.kind === "case" ? "Dictate case" : label(recording.key)}
           biopsyNo={caseInfo.biopsy_no}
           showModeSwitch={recording.kind === "case" ? anyText : !!byKey.get(recording.key)?.text.trim()}
           defaultMode={recording.kind === "case" ? "append" : "replace"}
@@ -478,20 +512,37 @@ export default function CaseView({
   );
 }
 
-/** Section text with flagged words underlined; tap a flagged word to see why. */
+const KIND_TITLE: Record<Suggestion["kind"], string> = {
+  possible_mishearing: "Possibly misheard",
+  term: "Term",
+  placement: "Placement",
+  template_blank: "Blank to fill",
+};
+
+/**
+ * Section text with suggestions underlined (and older-style flags). Tap an
+ * underlined part to see the suggestion and accept, edit or reject it.
+ * Suggestions never change the text until accepted.
+ */
 function SectionText({
   section,
-  openFlag,
-  onFlag,
+  reportType,
+  openId,
+  onOpen,
   onEdit,
+  onRespond,
+  busyId,
 }: {
   section: CaseSection;
-  openFlag: number | null;
-  onFlag: (index: number) => void;
+  reportType: ReportType;
+  openId: string | null;
+  onOpen: (id: string | null) => void;
   onEdit: () => void;
+  onRespond: (s: Suggestion, action: "accept" | "reject", text?: string) => void;
+  busyId: string | null;
 }) {
   const { text, flags, section_key } = section;
-  const className = `${styles.sectionText} ${section_key === "diagnosis" ? styles.diagnosisText : ""}`;
+  const className = `${styles.sectionText} ${isBold(reportType, section_key) ? styles.diagnosisText : ""}`;
 
   if (!text.trim()) {
     return (
@@ -501,43 +552,49 @@ function SectionText({
     );
   }
 
-  // Find each flag's words in the text (first non-overlapping match).
-  const ranges: { start: number; end: number; index: number }[] = [];
-  const unmatched: number[] = [];
-  flags.forEach((f, index) => {
+  // Where each suggestion is now; those whose words were edited away are listed separately.
+  type Mark = { start: number; end: number; id: string; suggestion?: Suggestion; flag?: { text: string; reason: string } };
+  const marks: Mark[] = [];
+  const stale: Suggestion[] = [];
+  for (const s of section.suggestions) {
+    const at = locate(text, s);
+    const end = at === null ? -1 : at + s.current_text.length;
+    if (at === null || marks.some((m) => at < m.end && end > m.start)) stale.push(s);
+    else marks.push({ start: at, end, id: s.id, suggestion: s });
+  }
+  flags.forEach((f, i) => {
     if (!f.text) return;
-    let start = text.indexOf(f.text);
-    if (start < 0) start = text.toLowerCase().indexOf(f.text.toLowerCase());
-    const end = start + f.text.length;
-    if (start < 0 || ranges.some((r) => start < r.end && end > r.start)) unmatched.push(index);
-    else ranges.push({ start, end, index });
+    const at = text.indexOf(f.text);
+    const end = at + f.text.length;
+    if (at >= 0 && !marks.some((m) => at < m.end && end > m.start)) marks.push({ start: at, end, id: `flag-${i}`, flag: f });
   });
-  ranges.sort((a, b) => a.start - b.start);
+  marks.sort((a, b) => a.start - b.start);
 
   const parts: React.ReactNode[] = [];
   let pos = 0;
-  for (const r of ranges) {
-    if (r.start > pos) parts.push(<Fragment key={`t${pos}`}>{text.slice(pos, r.start)}</Fragment>);
+  for (const m of marks) {
+    if (m.start > pos) parts.push(<Fragment key={`t${pos}`}>{text.slice(pos, m.start)}</Fragment>);
     parts.push(
       <button
-        key={`f${r.index}`}
+        key={m.id}
         type="button"
         className={styles.flagged}
-        aria-expanded={openFlag === r.index}
-        aria-controls={`flag-${section_key}`}
+        aria-expanded={openId === m.id}
+        aria-controls={`sugg-${section_key}`}
+        aria-label={`${text.slice(m.start, m.end)} — ${m.suggestion ? KIND_TITLE[m.suggestion.kind].toLowerCase() : "flagged"}, tap for details`}
         onClick={(e) => {
           e.stopPropagation();
-          onFlag(r.index);
+          onOpen(openId === m.id ? null : m.id);
         }}
       >
-        {text.slice(r.start, r.end)}
+        {text.slice(m.start, m.end)}
       </button>
     );
-    pos = r.end;
+    pos = m.end;
   }
   if (pos < text.length) parts.push(<Fragment key={`t${pos}`}>{text.slice(pos)}</Fragment>);
 
-  const open = openFlag !== null ? flags[openFlag] : null;
+  const open = marks.find((m) => m.id === openId);
 
   return (
     <>
@@ -545,18 +602,102 @@ function SectionText({
       <p className={className} onClick={onEdit}>
         {parts}
       </p>
-      <div id={`flag-${section_key}`} aria-live="polite">
-        {open && (
+      <div id={`sugg-${section_key}`} aria-live="polite">
+        {open?.suggestion && (
+          <SuggestionCard
+            key={open.suggestion.id}
+            suggestion={open.suggestion}
+            reportType={reportType}
+            busy={busyId === open.suggestion.id}
+            onRespond={onRespond}
+          />
+        )}
+        {open?.flag && (
           <p className={styles.flagNote}>
-            “{open.text}”: {open.reason}
+            “{open.flag.text}”: {open.flag.reason}
           </p>
         )}
       </div>
-      {unmatched.length > 0 && (
-        <p className={styles.flagNote}>
-          Check: {unmatched.map((i) => `“${flags[i].text}” (${flags[i].reason})`).join(", ")}
+      {stale.map((s) => (
+        <div key={s.id} className={styles.flagNote}>
+          “{s.current_text}” → “{s.suggested_text || "…"}”: the text was edited since, so this can&apos;t be applied.{" "}
+          <button type="button" className={styles.textButton} disabled={busyId === s.id} onClick={() => onRespond(s, "reject")}>
+            Dismiss
+          </button>
+        </div>
+      ))}
+    </>
+  );
+}
+
+function SuggestionCard({
+  suggestion: s,
+  reportType,
+  busy,
+  onRespond,
+}: {
+  suggestion: Suggestion;
+  reportType: ReportType;
+  busy: boolean;
+  onRespond: (s: Suggestion, action: "accept" | "reject", text?: string) => void;
+}) {
+  const [editing, setEditing] = useState(s.kind === "template_blank");
+  const [value, setValue] = useState(s.suggested_text);
+  const inputId = `sugg-input-${s.id}`;
+
+  return (
+    <div className={styles.flagNote} role="group" aria-label={KIND_TITLE[s.kind]}>
+      <div style={{ fontWeight: 600 }}>{KIND_TITLE[s.kind]}</div>
+      {s.kind === "placement" ? (
+        <p style={{ margin: "4px 0 0" }}>{s.reason}</p>
+      ) : s.kind === "template_blank" ? (
+        <p style={{ margin: "4px 0 0" }}>{s.reason}.</p>
+      ) : (
+        <p style={{ margin: "4px 0 0" }}>
+          “{s.current_text}” → <strong>“{s.suggested_text}”</strong>. {s.reason}
         </p>
       )}
-    </>
+
+      {editing && (
+        <div style={{ marginTop: 8 }}>
+          <label htmlFor={inputId} className={styles.srOnly}>
+            {s.kind === "template_blank" ? s.reason : "Replace with"}
+          </label>
+          <input
+            id={inputId}
+            className={styles.fieldBlockInput}
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            placeholder={s.kind === "template_blank" ? s.reason : undefined}
+            autoFocus
+          />
+        </div>
+      )}
+
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 8 }}>
+        {s.kind === "placement" ? (
+          <button type="button" className={`${styles.button} ${styles.buttonSmall}`} disabled={busy} onClick={() => onRespond(s, "accept")}>
+            Move to {sectionLabel(reportType, s.target_section ?? "")}
+          </button>
+        ) : (
+          <button
+            type="button"
+            className={`${styles.button} ${styles.buttonSmall}`}
+            disabled={busy || (editing && !value.trim())}
+            onClick={() => onRespond(s, "accept", editing ? value.trim() : undefined)}
+          >
+            {s.kind === "template_blank" ? "Fill in" : editing ? "Use this" : "Accept"}
+          </button>
+        )}
+        {(s.kind === "possible_mishearing" || s.kind === "term") && !editing && (
+          <button type="button" className={styles.textButton} disabled={busy} onClick={() => setEditing(true)}>
+            Edit
+          </button>
+        )}
+        <button type="button" className={styles.textButton} disabled={busy} onClick={() => onRespond(s, "reject")}>
+          {s.kind === "placement" ? "Keep here" : s.kind === "template_blank" ? "Not now" : "Keep as heard"}
+        </button>
+      </div>
+    </div>
   );
 }

@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { ApiError, sendAudio, sendJson, type ApiSection, type Unassigned } from "@/lib/app/api";
-import { SECTION_LABELS, type SectionKey } from "@/lib/app/format";
+import { getReportType, isBold, sectionLabel } from "@/config/report-types";
 import { cleanSpecimenLabel, SPECIMEN_LABEL_MAX, specimenLabelFrom } from "@/lib/pipeline/specimen";
 import styles from "../ui.module.css";
 import ProcessingSheet from "./ProcessingSheet";
@@ -17,6 +17,7 @@ import Sheet from "./Sheet";
 type Draft = {
   draft_id: string;
   draft_token: string;
+  report_type?: string;
   biopsy: {
     number: string | null;
     spoken: string | null;
@@ -259,8 +260,9 @@ function ConfirmSheet({
       )}
 
       {draft.sections.map((s) => {
-        const key = s.section_key as SectionKey;
-        const label = SECTION_LABELS[key] ?? s.section_key;
+        const rt = getReportType(draft.report_type);
+        const key = s.section_key;
+        const label = sectionLabel(rt, key);
         return (
           <div key={key}>
             <label htmlFor={`sec-${key}`} className={styles.groupLabel}>
@@ -279,14 +281,23 @@ function ConfirmSheet({
             <textarea
               id={`sec-${key}`}
               className={styles.textarea}
-              style={key === "diagnosis" ? { fontWeight: 700 } : undefined}
+              style={isBold(rt, key) ? { fontWeight: 700 } : undefined}
               value={texts[key] ?? ""}
               onChange={(e) => setTexts((t) => ({ ...t, [key]: e.target.value }))}
               rows={Math.max(3, Math.ceil((texts[key] ?? "").length / 38))}
             />
-            {s.flags.length > 0 && (
+            {s.suggestions.length > 0 && (
               <p className={styles.hint} style={{ margin: "6px 4px 0" }}>
-                Check: {s.flags.map((f) => `“${f.text}” (${f.reason})`).join(", ")}
+                To check after saving:{" "}
+                {s.suggestions
+                  .map((g) =>
+                    g.kind === "placement"
+                      ? `“${g.current_text}” could belong in ${sectionLabel(rt, g.target_section ?? "").toLowerCase()}`
+                      : g.kind === "template_blank"
+                        ? `${g.current_text} to fill in`
+                        : `“${g.current_text}” → “${g.suggested_text}”?`
+                  )
+                  .join("; ")}
               </p>
             )}
           </div>

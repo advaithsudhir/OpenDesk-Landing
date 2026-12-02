@@ -9,16 +9,17 @@
 import { NextResponse } from "next/server";
 import * as z from "zod/v4";
 import { errorResponse, HttpError, requireLab, requireUser } from "@/lib/pipeline/server";
-import { SECTION_KEYS } from "@/lib/pipeline/types";
+import { getReportType, sectionKeys } from "@/config/report-types";
 
 export const runtime = "nodejs";
 
-const COLUMNS = "id, name, trigger_phrases, section_key, body, created_by, created_at, updated_at";
+const COLUMNS = "*";
 
 const Fields = z.object({
   name: z.string().trim().min(1).max(100),
   trigger_phrases: z.array(z.string().trim().min(1).max(100)).max(20),
-  section_key: z.enum(SECTION_KEYS),
+  section_key: z.string(),
+  report_type: z.string().default("histopathology"),
   body: z.string().trim().min(1).max(5000),
 });
 
@@ -42,6 +43,9 @@ export async function POST(request: Request) {
     const { labId } = await requireLab(supabase, user.id);
     const parsed = Fields.safeParse(await request.json().catch(() => null));
     if (!parsed.success) throw new HttpError(400, "Send name, trigger_phrases, section_key and body.");
+    if (!sectionKeys(getReportType(parsed.data.report_type)).includes(parsed.data.section_key)) {
+      throw new HttpError(400, "That section isn't part of this report type.");
+    }
     const { data, error } = await supabase
       .from("section_templates")
       .insert({ ...parsed.data, lab_id: labId, created_by: user.id })

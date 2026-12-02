@@ -20,7 +20,9 @@ import {
   roleIn,
   syncSpecimenLabel,
 } from "@/lib/pipeline/server";
-import { PipelineError, SECTION_KEYS, type SectionKey, type UsageRecord } from "@/lib/pipeline/types";
+import { getReportType, sectionKeys } from "@/config/report-types";
+import type { Suggestion } from "@/lib/pipeline/suggestions";
+import { PipelineError, type UsageRecord } from "@/lib/pipeline/types";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -29,7 +31,7 @@ const Body = z.discriminatedUnion("action", [
   z.object({ action: z.literal("dismiss") }),
   z.object({
     action: z.literal("move"),
-    section_key: z.enum(SECTION_KEYS),
+    section_key: z.string(),
     mode: z.enum(["append", "replace"]).default("append"),
   }),
 ]);
@@ -46,7 +48,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
 
     const { data: item } = await supabase
       .from("unplaced_text")
-      .select("id, case_id, text, resolution, cases ( lab_id, biopsy_no, status, specimen_label )")
+      .select("id, case_id, text, resolution, cases ( * )")
       .eq("id", id)
       .maybeSingle();
     if (!item) throw new HttpError(404, "Not found.");
@@ -56,7 +58,9 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
       biopsy_no: string;
       status: string;
       specimen_label: string | null;
+      report_type?: string;
     };
+    const reportType = getReportType(theCase.report_type);
 
     if (parsed.data.action === "dismiss") {
       const { data, error } = await supabase
@@ -75,19 +79,24 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     }
     labId = theCase.lab_id;
     caseId = item.case_id as string;
-    const key = parsed.data.section_key as SectionKey;
+    const key = parsed.data.section_key;
+    if (!sectionKeys(reportType).includes(key)) throw new HttpError(400, "Unknown section.");
 
     const { data: section } = await supabase
       .from("case_sections")
-      .select("text")
+      .select("*")
       .eq("case_id", caseId)
       .eq("section_key", key)
       .single();
-    const lab = await loadLabContext(supabase, labId);
+    const lab = await loadLabContext(supabase, labId, reportType.id);
 
     const result = await runPipeline({
       transcript: item.text as string,
+      reportType,
       lab,
+      existingState: {
+        [key]: { suggestions: (section?.suggestions ?? []) as Suggestion[], check_source: section?.check_source ?? null },
+      },
       mode: parsed.data.mode,
       sectionKey: key,
       existing: { [key]: section?.text ?? "" },

@@ -1,14 +1,8 @@
-import type { SectionKey, UnassignedItem } from "../../reportChecks";
+import type { ReportType } from "../../config/report-types";
+import type { Suggestion } from "./suggestions";
 
-export type { SectionKey, UnassignedItem };
-
-export const SECTION_KEYS = [
-  "clinical_details",
-  "nature_of_specimen",
-  "macroscopy",
-  "microscopy",
-  "diagnosis",
-] as const satisfies readonly SectionKey[];
+/** A section key of the case's report type, e.g. "macroscopy". */
+export type SectionKey = string;
 
 export type Mode = "replace" | "append";
 
@@ -18,21 +12,42 @@ export type Template = {
   trigger_phrases: string[];
   section_key: SectionKey;
   body: string;
+  report_type?: string;
 };
+
+/** A correction the lab's doctors accepted before; given to the Cleaner as an example. */
+export type PastCorrection = { heard: string; final: string };
 
 /** What the pipeline needs to know about the lab. Nothing about patients. */
 export type LabContext = {
   labId: string;
   glossary: string[];
+  /** Only this report type's templates. */
   templates: Template[];
   biopsyPattern: string | null;
   /** labs.match_decimals: "2.5 × 2.0 cm" (true) or "2.5 × 2 cm" (false). */
   matchDecimals: boolean;
-  /** labs.heading_words: the lab's own heading words, added to the built-in ones. */
-  headingWords: Partial<Record<SectionKey, string[]>>;
+  /** labs.heading_words: the lab's own heading words, added to the report type's. */
+  headingWords: Record<string, string[]>;
+  /** Recently accepted corrections (from suggestion_feedback). */
+  pastCorrections: PastCorrection[];
 };
 
-export type UsageStep = "transcription" | "splitter" | "cleaner" | "checker";
+export type { ReportType };
+
+/** Not placed text: only what truly can't be assigned to a section. */
+export type UnassignedItem = {
+  text: string;
+  /** Plain words for the doctor. */
+  reason: string;
+  /** Pre-selected in the "Move to…" menu, when there's a good guess. */
+  likely_section?: SectionKey | null;
+};
+
+/** A word speech-to-text was unsure of. */
+export type LowConfidenceWord = { word: string; confidence: number };
+
+export type UsageStep = "transcription" | "segmenter" | "cleaner" | "checker";
 
 /** One ai_usage row, before it's saved. Numbers and names only, never text. */
 export type UsageRecord = {
@@ -47,7 +62,7 @@ export type UsageRecord = {
 
 /** One problem shown above a section. `source` says which check found it. */
 export type SectionIssue = {
-  source: "checker" | "code" | "splitter" | "template" | "pipeline";
+  source: "checker" | "code" | "template" | "pipeline";
   type: string;
   message: string;
   detail?: string[];
@@ -55,32 +70,38 @@ export type SectionIssue = {
   cleaned_text?: string;
 };
 
-export type CleanerFlag = { text: string; reason: string };
+/** An automatic fix the Cleaner made (shown for transparency). */
+export type AutoChange = { from: string; to: string; type: string };
 
 export type SectionResult = {
   section_key: SectionKey;
   mode: Mode;
   /** The section's text when the dictation started (to detect edits made meanwhile). */
   expected_text: string;
-  /** What went to the Cleaner as TRANSCRIPT: dictated words, or a filled template. */
+  /** What was heard for this section (saved as raw_transcript). */
   raw_transcript: string;
-  /** The text to save. */
+  /** The text to save: existing text (append mode) + the cleaned new segments. Suggestions not applied. */
   text: string;
-  ai_flags: CleanerFlag[];
+  /** What the code checks compare the text with (see suggestions.ts). */
+  check_source: string;
+  /** Pending suggestions, with spans in `text`. */
+  suggestions: Suggestion[];
+  auto_changes: AutoChange[];
+  /** Kept for older cases; v2 uses suggestions. */
+  ai_flags: { text: string; reason: string }[];
   check_issues: SectionIssue[];
   needs_review: boolean;
 };
 
 export type PipelineResult = {
-  /** Biopsy number as the Splitter wrote it, or null. */
-  /** suggested: found by searching the transcript, not by the Splitter; the doctor must confirm it. */
+  /** suggested: found by searching the transcript, not by the Segmenter; the doctor must confirm it. */
   biopsy: { spoken: string | null; number: string | null; suggested: boolean };
   sections: SectionResult[];
-  /** For the "Not placed" box. Never dropped. */
+  /** For the "Not placed" box: only segments that truly can't be assigned. */
   unassigned: UnassignedItem[];
   usage: UsageRecord[];
   /** For the test script only; routes don't send it anywhere. */
-  debug: { splitter: unknown; cleaner: unknown; checker: unknown };
+  debug: { segments: unknown; segmenter: unknown; assignments: unknown; cleaner: unknown; checker: unknown };
 };
 
 /** A pipeline failure. Carries the usage already spent, so it can still be recorded. */

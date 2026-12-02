@@ -15,7 +15,6 @@ import { verifyDraft } from "@/lib/pipeline/draft";
 import { toSectionPayload } from "@/lib/pipeline/save";
 import { cleanSpecimenLabel, specimenLabelFrom } from "@/lib/pipeline/specimen";
 import { attachDraftUsage, errorResponse, HttpError, requireUser } from "@/lib/pipeline/server";
-import { SECTION_KEYS } from "@/lib/pipeline/types";
 
 export const runtime = "nodejs";
 
@@ -23,7 +22,7 @@ const Body = z.object({
   draft_token: z.string().min(1),
   biopsy_no: z.string(),
   specimen_label: z.string().max(200).nullish(),
-  corrections: z.partialRecord(z.enum(SECTION_KEYS), z.string()).nullish(),
+  corrections: z.record(z.string(), z.string()).nullish(),
 });
 
 export async function POST(request: Request) {
@@ -66,6 +65,7 @@ export async function POST(request: Request) {
       p_specimen_label: specimenLabel || null,
       p_sections: toSectionPayload(draft.sections, corrections),
       p_unplaced: draft.unassigned,
+      p_report_type: draft.report_type ?? "histopathology",
     });
     if (error) throw error;
 
