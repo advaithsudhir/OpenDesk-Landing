@@ -9,5 +9,9 @@
 --
 -- On for every lab unless switched off. Any lab member can change it, like
 -- the glossary.
+--
+-- Safe to re-run: every statement checks before it creates, adds or drops.
+-- If you re-run an older migration, re-run every later one after it, in
+-- order, so the newest version of each function and policy wins.
 
-alter table public.labs add column match_decimals boolean not null default true;
+alter table public.labs add column if not exists match_decimals boolean not null default true;

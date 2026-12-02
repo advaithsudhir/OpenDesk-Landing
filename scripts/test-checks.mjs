@@ -4,7 +4,7 @@
 //   npm run test:checks
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { histopathology, REPORT_TYPES, sectionKeys } from "../config/report-types/index.ts";
 import { checkTemplateUse, fillTemplate, isFillerOnly, normaliseDimensions, runReportChecks } from "../reportChecks.ts";
@@ -52,6 +52,33 @@ test("the database seed (20261206 migration) matches the config", () => {
     assert.deepEqual(fromDb, fromConfig, `report type ${rt.id}`);
   }
 });
+
+/* ------------------------------------------------------------------ */
+console.log("Migrations are safe to re-run");
+const migDir = fileURLToPath(new URL("../supabase/migrations/", import.meta.url));
+for (const file of readdirSync(migDir).filter((f) => f.endsWith(".sql")).sort()) {
+  const sql = readFileSync(migDir + file, "utf8").replace(/\r\n/g, "\n");
+  test(file, () => {
+    const problems = [];
+    for (const m of sql.matchAll(/^create table (?!if not exists)/gm)) problems.push(`create table without "if not exists" at ${m.index}`);
+    for (const m of sql.matchAll(/^create (?:unique )?index (?!if not exists)/gm)) problems.push(`create index without "if not exists" at ${m.index}`);
+    for (const m of sql.matchAll(/^create function /gm)) problems.push(`"create function" without "or replace" at ${m.index}`);
+    for (const m of sql.matchAll(/add column (?!if not exists)/g)) problems.push(`add column without "if not exists" at ${m.index}`);
+    for (const m of sql.matchAll(/^create policy ("[^"]+")\n\s+on ([\w.]+)/gm)) {
+      if (!sql.slice(0, m.index).includes(`drop policy if exists ${m[1]} on ${m[2]};`)) problems.push(`policy ${m[1]} not dropped first`);
+    }
+    for (const m of sql.matchAll(/^create trigger (\w+)\n[^\n]* on ([\w.]+)/gm)) {
+      if (!sql.slice(0, m.index).includes(`drop trigger if exists ${m[1]} on ${m[2]};`)) problems.push(`trigger ${m[1]} not dropped first`);
+    }
+    for (const m of sql.matchAll(/add constraint (\w+)/g)) {
+      if (!sql.slice(0, m.index).includes(`drop constraint if exists ${m[1]}`)) problems.push(`constraint ${m[1]} not dropped first`);
+    }
+    for (const m of sql.matchAll(/^insert into [\s\S]*?;/gm)) {
+      if (!/on conflict/.test(m[0])) problems.push(`insert without "on conflict" at ${m.index}`);
+    }
+    assert.deepEqual(problems, []);
+  });
+}
 
 /* ------------------------------------------------------------------ */
 console.log("Segments (code)");

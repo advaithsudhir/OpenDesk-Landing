@@ -6,6 +6,10 @@
 --  3. unplaced_text ("Not placed" box, kept as an audit record)
 --  4. ai_usage: allow rows for a new-case draft that has no case yet
 --  5. Functions the API calls, so each save happens all at once or not at all
+--
+-- Safe to re-run: every statement checks before it creates, adds or drops.
+-- If you re-run an older migration, re-run every later one after it, in
+-- order, so the newest version of each function and policy wins.
 
 -- ---------------------------------------------------------------------------
 -- 1. Biopsy number pattern
@@ -14,7 +18,7 @@
 -- mismatch is shown to the doctor; it doesn't block saving.
 -- ---------------------------------------------------------------------------
 
-alter table public.labs add column biopsy_pattern text;
+alter table public.labs add column if not exists biopsy_pattern text;
 
 update public.labs
 set biopsy_pattern = '^B\d{3,5}/\d{2}$'
@@ -24,7 +28,7 @@ where name = 'DAD Lab' and biopsy_pattern is null;
 -- 2. Section templates
 -- ---------------------------------------------------------------------------
 
-create table public.section_templates (
+create table if not exists public.section_templates (
   id uuid primary key default gen_random_uuid(),
   lab_id uuid not null references public.labs (id) on delete cascade,
   name text not null check (char_length(btrim(name)) between 1 and 100),
@@ -41,25 +45,29 @@ create table public.section_templates (
 
 alter table public.section_templates enable row level security;
 
+drop policy if exists "Members can view their lab's templates" on public.section_templates;
 create policy "Members can view their lab's templates"
   on public.section_templates for select to authenticated
   using (public.is_lab_member(lab_id));
 
+drop policy if exists "Doctors and admins can create templates" on public.section_templates;
 create policy "Doctors and admins can create templates"
   on public.section_templates for insert to authenticated
   with check (public.lab_role(lab_id) in ('doctor', 'admin') and created_by = auth.uid());
 
+drop policy if exists "Doctors and admins can edit templates" on public.section_templates;
 create policy "Doctors and admins can edit templates"
   on public.section_templates for update to authenticated
   using (public.lab_role(lab_id) in ('doctor', 'admin'))
   with check (public.lab_role(lab_id) in ('doctor', 'admin'));
 
+drop policy if exists "Doctors and admins can delete templates" on public.section_templates;
 create policy "Doctors and admins can delete templates"
   on public.section_templates for delete to authenticated
   using (public.lab_role(lab_id) in ('doctor', 'admin'));
 
 -- Keep updated_at current, and created_by / created_at as they were.
-create function public.touch_section_template()
+create or replace function public.touch_section_template()
 returns trigger
 language plpgsql
 as $$
@@ -71,6 +79,7 @@ begin
 end;
 $$;
 
+drop trigger if exists section_templates_touch on public.section_templates;
 create trigger section_templates_touch
   before update on public.section_templates
   for each row execute function public.touch_section_template();
@@ -99,7 +108,7 @@ on conflict (lab_id, name) do nothing;
 -- audit trail of what was dismissed, by whom and when.
 -- ---------------------------------------------------------------------------
 
-create table public.unplaced_text (
+create table if not exists public.unplaced_text (
   id uuid primary key default gen_random_uuid(),
   case_id uuid not null references public.cases (id) on delete cascade,
   text text not null check (char_length(btrim(text)) > 0),
@@ -117,18 +126,21 @@ create table public.unplaced_text (
   check (resolution is distinct from 'moved' or moved_to is not null)
 );
 
-create index unplaced_text_case_id_idx on public.unplaced_text (case_id);
+create index if not exists unplaced_text_case_id_idx on public.unplaced_text (case_id);
 
 alter table public.unplaced_text enable row level security;
 
+drop policy if exists "Members can view unplaced text" on public.unplaced_text;
 create policy "Members can view unplaced text"
   on public.unplaced_text for select to authenticated
   using (public.is_case_member(case_id));
 
+drop policy if exists "Members can add unplaced text as themselves" on public.unplaced_text;
 create policy "Members can add unplaced text as themselves"
   on public.unplaced_text for insert to authenticated
   with check (public.can_edit_case_sections(case_id) and created_by = auth.uid());
 
+drop policy if exists "Members can resolve unplaced text" on public.unplaced_text;
 create policy "Members can resolve unplaced text"
   on public.unplaced_text for update to authenticated
   using (public.can_edit_case_sections(case_id))
@@ -136,7 +148,7 @@ create policy "Members can resolve unplaced text"
 
 -- No delete, ever. An update may only resolve an unresolved row, once,
 -- and change nothing else.
-create function public.guard_unplaced_text()
+create or replace function public.guard_unplaced_text()
 returns trigger
 language plpgsql
 as $$
@@ -167,6 +179,7 @@ begin
 end;
 $$;
 
+drop trigger if exists unplaced_text_guard on public.unplaced_text;
 create trigger unplaced_text_guard
   before update or delete on public.unplaced_text
   for each row execute function public.guard_unplaced_text();
@@ -180,25 +193,30 @@ create trigger unplaced_text_guard
 -- the table allows; still no other update and no delete.
 -- ---------------------------------------------------------------------------
 
-drop trigger ai_usage_append_only on public.ai_usage;
-drop policy "Members can view their lab's AI usage" on public.ai_usage;
+drop trigger if exists ai_usage_append_only on public.ai_usage;
+drop policy if exists "Members can view their lab's AI usage" on public.ai_usage;
 
-alter table public.ai_usage add column lab_id uuid references public.labs (id) on delete cascade;
-update public.ai_usage u set lab_id = c.lab_id from public.cases c where c.id = u.case_id;
+alter table public.ai_usage add column if not exists lab_id uuid references public.labs (id) on delete cascade;
+-- On a re-run the guard trigger (created below) exists and would refuse
+-- this update, so drop it first; it is created again further down.
+drop trigger if exists ai_usage_guard on public.ai_usage;
+update public.ai_usage u set lab_id = c.lab_id from public.cases c where c.id = u.case_id and u.lab_id is null;
 alter table public.ai_usage alter column lab_id set not null;
-alter table public.ai_usage add column draft_id uuid;
+alter table public.ai_usage add column if not exists draft_id uuid;
 alter table public.ai_usage alter column case_id drop not null;
+alter table public.ai_usage drop constraint if exists ai_usage_case_or_draft;
 alter table public.ai_usage add constraint ai_usage_case_or_draft
   check (case_id is not null or draft_id is not null);
 
-create index ai_usage_lab_id_created_at_idx on public.ai_usage (lab_id, created_at desc);
-create index ai_usage_draft_id_idx on public.ai_usage (draft_id) where draft_id is not null;
+create index if not exists ai_usage_lab_id_created_at_idx on public.ai_usage (lab_id, created_at desc);
+create index if not exists ai_usage_draft_id_idx on public.ai_usage (draft_id) where draft_id is not null;
 
+drop policy if exists "Members can view their lab's AI usage" on public.ai_usage;
 create policy "Members can view their lab's AI usage"
   on public.ai_usage for select to authenticated
   using (public.is_lab_member(lab_id));
 
-create function public.guard_ai_usage()
+create or replace function public.guard_ai_usage()
 returns trigger
 language plpgsql
 security definer
@@ -221,6 +239,7 @@ begin
 end;
 $$;
 
+drop trigger if exists ai_usage_guard on public.ai_usage;
 create trigger ai_usage_guard
   before insert or update or delete on public.ai_usage
   for each row execute function public.guard_ai_usage();
@@ -244,7 +263,7 @@ create trigger ai_usage_guard
 --   p_resolve_unplaced: when this dictation is a "Not placed" item being
 --     moved into a section, that item's id.
 -- Returns the case's status afterwards.
-create function public.apply_dictation(
+create or replace function public.apply_dictation(
   p_case_id uuid,
   p_sections jsonb,
   p_unplaced jsonb default '[]',
@@ -339,7 +358,7 @@ $$;
 
 -- Creates a case from a confirmed new-case dictation and saves it.
 -- A duplicate biopsy number fails with the unique-violation error (23505).
-create function public.create_case_from_dictation(
+create or replace function public.create_case_from_dictation(
   p_lab_id uuid,
   p_biopsy_no text,
   p_specimen_label text,
@@ -369,7 +388,7 @@ $$;
 -- A typed edit and/or "I've checked this" on one section.
 -- p_text null = no text change. p_reviewed = true clears needs_review and
 -- records who checked it; only a doctor or admin may do that.
-create function public.edit_section(
+create or replace function public.edit_section(
   p_section_id uuid,
   p_text text default null,
   p_reviewed boolean default false

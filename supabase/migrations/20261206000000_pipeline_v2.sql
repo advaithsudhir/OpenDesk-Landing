@@ -11,19 +11,23 @@
 --  5. Save functions: apply_dictation and create_case_from_dictation save
 --     the new columns; edit_section updates check_source; new
 --     save_suggestion_outcome for accepting/rejecting a suggestion.
+--
+-- Safe to re-run: every statement checks before it creates, adds or drops.
+-- If you re-run an older migration, re-run every later one after it, in
+-- order, so the newest version of each function and policy wins.
 
 -- ---------------------------------------------------------------------------
 -- 1. Report types
 -- ---------------------------------------------------------------------------
 
-create table public.report_types (
+create table if not exists public.report_types (
   id text primary key,
   name text not null,
   -- Sections that must all have text for a case to be 'to_review'.
   review_sections text[] not null default '{}'
 );
 
-create table public.report_type_sections (
+create table if not exists public.report_type_sections (
   report_type text not null references public.report_types (id) on delete cascade,
   section_key text not null check (section_key ~ '^[a-z][a-z0-9_]*$'),
   label text not null,
@@ -34,26 +38,30 @@ create table public.report_type_sections (
 -- Keep in step with config/report-types/histopathology.ts
 -- (npm run test:checks compares them).
 insert into public.report_types (id, name, review_sections) values
-  ('histopathology', 'Histopathology', array['microscopy', 'diagnosis']);
+  ('histopathology', 'Histopathology', array['microscopy', 'diagnosis'])
+on conflict (id) do nothing;
 
 insert into public.report_type_sections (report_type, section_key, label, position) values
   ('histopathology', 'clinical_details', 'Clinical details', 1),
   ('histopathology', 'nature_of_specimen', 'Nature of specimen', 2),
   ('histopathology', 'macroscopy', 'Macroscopy', 3),
   ('histopathology', 'microscopy', 'Microscopy', 4),
-  ('histopathology', 'diagnosis', 'Diagnosis', 5);
+  ('histopathology', 'diagnosis', 'Diagnosis', 5)
+on conflict (report_type, section_key) do nothing;
 
 alter table public.report_types enable row level security;
 alter table public.report_type_sections enable row level security;
+drop policy if exists "Anyone logged in can read report types" on public.report_types;
 create policy "Anyone logged in can read report types"
   on public.report_types for select to authenticated using (true);
+drop policy if exists "Anyone logged in can read report type sections" on public.report_type_sections;
 create policy "Anyone logged in can read report type sections"
   on public.report_type_sections for select to authenticated using (true);
 -- No write policies: report types change only through migrations.
 
-alter table public.cases add column report_type text not null default 'histopathology'
+alter table public.cases add column if not exists report_type text not null default 'histopathology'
   references public.report_types (id);
-alter table public.section_templates add column report_type text not null default 'histopathology'
+alter table public.section_templates add column if not exists report_type text not null default 'histopathology'
   references public.report_types (id);
 
 -- Remove the old fixed lists of section keys (whatever their names).
@@ -74,7 +82,7 @@ begin
 end;
 $$;
 
-create function public.is_report_section(p_report_type text, p_section_key text)
+create or replace function public.is_report_section(p_report_type text, p_section_key text)
 returns boolean
 language sql
 stable
@@ -88,7 +96,7 @@ as $$
 $$;
 
 -- case_sections.section_key must be a section of the case's report type.
-create function public.check_case_section_key()
+create or replace function public.check_case_section_key()
 returns trigger
 language plpgsql
 security definer
@@ -102,11 +110,12 @@ begin
 end;
 $$;
 
+drop trigger if exists case_sections_check_key on public.case_sections;
 create trigger case_sections_check_key
   before insert or update of section_key, case_id on public.case_sections
   for each row execute function public.check_case_section_key();
 
-create function public.check_template_section_key()
+create or replace function public.check_template_section_key()
 returns trigger
 language plpgsql
 as $$
@@ -118,11 +127,12 @@ begin
 end;
 $$;
 
+drop trigger if exists section_templates_check_key on public.section_templates;
 create trigger section_templates_check_key
   before insert or update of section_key, report_type on public.section_templates
   for each row execute function public.check_template_section_key();
 
-create function public.check_unplaced_section_keys()
+create or replace function public.check_unplaced_section_keys()
 returns trigger
 language plpgsql
 security definer
@@ -141,12 +151,13 @@ begin
 end;
 $$;
 
+drop trigger if exists unplaced_text_check_keys on public.unplaced_text;
 create trigger unplaced_text_check_keys
   before insert or update on public.unplaced_text
   for each row execute function public.check_unplaced_section_keys();
 
 -- A case's report type can't change once it exists (its sections depend on it).
-create function public.forbid_report_type_change()
+create or replace function public.forbid_report_type_change()
 returns trigger
 language plpgsql
 as $$
@@ -158,6 +169,7 @@ begin
 end;
 $$;
 
+drop trigger if exists cases_report_type_fixed on public.cases;
 create trigger cases_report_type_fixed
   before update of report_type on public.cases
   for each row execute function public.forbid_report_type_change();
@@ -184,17 +196,17 @@ $$;
 -- ---------------------------------------------------------------------------
 
 alter table public.case_sections
-  add column suggestions jsonb not null default '[]'::jsonb check (jsonb_typeof(suggestions) = 'array'),
-  add column auto_changes jsonb not null default '[]'::jsonb check (jsonb_typeof(auto_changes) = 'array'),
+  add column if not exists suggestions jsonb not null default '[]'::jsonb check (jsonb_typeof(suggestions) = 'array'),
+  add column if not exists auto_changes jsonb not null default '[]'::jsonb check (jsonb_typeof(auto_changes) = 'array'),
   -- What the code checks compare the text with: the dictation, updated by
   -- accepted suggestions and typed edits.
-  add column check_source text;
+  add column if not exists check_source text;
 
 -- ---------------------------------------------------------------------------
 -- 3. Suggestion feedback (append-only; no patient information)
 -- ---------------------------------------------------------------------------
 
-create table public.suggestion_feedback (
+create table if not exists public.suggestion_feedback (
   id uuid primary key default gen_random_uuid(),
   lab_id uuid not null references public.labs (id) on delete cascade,
   report_type text not null references public.report_types (id),
@@ -207,18 +219,21 @@ create table public.suggestion_feedback (
   created_at timestamptz not null default now()
 );
 
-create index suggestion_feedback_lab_idx on public.suggestion_feedback (lab_id, report_type, created_at desc);
+create index if not exists suggestion_feedback_lab_idx on public.suggestion_feedback (lab_id, report_type, created_at desc);
 
 alter table public.suggestion_feedback enable row level security;
 
+drop policy if exists "Members can view their lab's suggestion feedback" on public.suggestion_feedback;
 create policy "Members can view their lab's suggestion feedback"
   on public.suggestion_feedback for select to authenticated
   using (public.is_lab_member(lab_id));
 
+drop policy if exists "Members can add suggestion feedback as themselves" on public.suggestion_feedback;
 create policy "Members can add suggestion feedback as themselves"
   on public.suggestion_feedback for insert to authenticated
   with check (public.is_lab_member(lab_id) and created_by = auth.uid());
 
+drop trigger if exists suggestion_feedback_append_only on public.suggestion_feedback;
 create trigger suggestion_feedback_append_only
   before update or delete on public.suggestion_feedback
   for each row execute function public.forbid_audit_change();
@@ -241,6 +256,7 @@ begin
 end;
 $$;
 
+alter table public.ai_usage drop constraint if exists ai_usage_step_check;
 alter table public.ai_usage add constraint ai_usage_step_check
   check (step in ('transcription', 'splitter', 'segmenter', 'cleaner', 'checker'));
 
@@ -347,7 +363,7 @@ $$;
 
 -- Status: never change a sent case. Otherwise 'to_review' once every one of
 -- the report type's review_sections has text, else 'pending_micro'.
-create function public.refresh_case_status(p_case_id uuid)
+create or replace function public.refresh_case_status(p_case_id uuid)
 returns text
 language plpgsql
 security invoker
@@ -375,8 +391,8 @@ end;
 $$;
 
 -- Creates a case of a report type from a confirmed new-case dictation.
-drop function public.create_case_from_dictation(uuid, text, text, jsonb, jsonb);
-create function public.create_case_from_dictation(
+drop function if exists public.create_case_from_dictation(uuid, text, text, jsonb, jsonb);
+create or replace function public.create_case_from_dictation(
   p_lab_id uuid,
   p_biopsy_no text,
   p_specimen_label text,
@@ -454,7 +470,7 @@ $$;
 --   p_sections: [{ section_key, expected_text, text, suggestions,
 --                  check_source, check_issues, needs_review }]
 --   p_feedback: { kind, heard_text, suggested_text, final_text, accepted }
-create function public.save_suggestion_outcome(
+create or replace function public.save_suggestion_outcome(
   p_case_id uuid,
   p_sections jsonb,
   p_feedback jsonb

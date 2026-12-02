@@ -11,6 +11,7 @@ import { createClient } from "../supabase/server";
 export { matchesPattern } from "./biopsy";
 import { labelIsAutomatic, specimenLabelFrom } from "./specimen";
 import { buildSttTerms } from "./sttTerms";
+import { ServiceError } from "./suggestionService";
 import { getReportType, sectionKeys, type ReportType } from "../../config/report-types";
 import { PipelineError, type LabContext, type PastCorrection, type SectionKey, type UsageRecord } from "./types";
 
@@ -186,6 +187,7 @@ export async function attachDraftUsage(draftId: string, labId: string, caseId: s
 export function errorResponse(err: unknown): NextResponse {
   if (err instanceof HttpError) return NextResponse.json({ error: err.message }, { status: err.status });
   if (err instanceof PipelineError) return NextResponse.json({ error: err.message }, { status: err.status });
+  if (err instanceof ServiceError) return NextResponse.json({ error: err.message }, { status: err.status });
   const pg = err as { code?: string; message?: string } | null;
   if (pg?.code === "OD409") return NextResponse.json({ error: pg.message }, { status: 409 });
   if (pg?.code === "23505") return NextResponse.json({ error: "That already exists." }, { status: 409 });

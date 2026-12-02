@@ -6,12 +6,16 @@
 --  2. unplaced_text.likely_section: the section the app pre-selects in the
 --     item's "Move to…" menu. Only a hint; the doctor still chooses.
 --  3. apply_dictation saves likely_section (otherwise unchanged).
+--
+-- Safe to re-run: every statement checks before it creates, adds or drops.
+-- If you re-run an older migration, re-run every later one after it, in
+-- order, so the newest version of each function and policy wins.
 
 -- ---------------------------------------------------------------------------
 -- 1. Heading words
 -- ---------------------------------------------------------------------------
 
-alter table public.labs add column heading_words jsonb not null default '{}'::jsonb
+alter table public.labs add column if not exists heading_words jsonb not null default '{}'::jsonb
   check (jsonb_typeof(heading_words) = 'object');
 
 create or replace function public.guard_report_email()
@@ -49,7 +53,7 @@ $$;
 -- 2. Likely section for "Not placed" text
 -- ---------------------------------------------------------------------------
 
-alter table public.unplaced_text add column likely_section text check (likely_section in (
+alter table public.unplaced_text add column if not exists likely_section text check (likely_section in (
   'clinical_details', 'nature_of_specimen', 'macroscopy', 'microscopy', 'diagnosis'
 ));
 

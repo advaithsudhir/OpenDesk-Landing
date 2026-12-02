@@ -11,7 +11,8 @@ import {
   type ActionResult,
 } from "../settings/actions";
 import { histopathology } from "@/config/report-types";
-import { SECTION_LABELS, SECTION_ORDER } from "@/lib/app/format";
+import { formatWhen, SECTION_LABELS, SECTION_ORDER } from "@/lib/app/format";
+import HoldKeySetting from "./HoldKeySetting";
 import styles from "../ui.module.css";
 
 const ROLE_LABELS: Record<string, string> = { admin: "Admin", doctor: "Doctor", staff: "Staff" };
@@ -22,6 +23,7 @@ export default function SettingsScreen({
   isAdmin,
   canEditGlossary,
   email,
+  learned,
 }: {
   lab: {
     name: string;
@@ -33,6 +35,8 @@ export default function SettingsScreen({
   members: { id: string; name: string; role: string; isYou: boolean }[];
   isAdmin: boolean;
   canEditGlossary: boolean;
+  /** Glossary words added automatically: lower-case word → date added. */
+  learned: Record<string, string>;
   email: string | null;
 }) {
   const [pending, startTransition] = useTransition();
@@ -164,14 +168,24 @@ export default function SettingsScreen({
           <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
             {lab.glossary.map((term, i) => (
               <li key={term} className={`${styles.row} ${i === 0 && canEditGlossary ? styles.rowDivided : ""}`} style={{ paddingTop: 0, paddingBottom: 0 }}>
-                <span className={styles.rowMain}>{term}</span>
+                <span className={styles.rowMain}>
+                  {term}
+                  {learned[term.toLowerCase()] && (
+                    <span className={styles.rowSub} style={{ display: "block" }}>
+                      Added automatically · {formatWhen(learned[term.toLowerCase()])}
+                    </span>
+                  )}
+                </span>
                 {canEditGlossary && (
                   <button
                     type="button"
                     className={`${styles.textButton} ${styles.destructive}`}
                     style={{ fontSize: 15 }}
                     disabled={pending}
-                    onClick={() => run(() => removeGlossaryTerm(term))}
+                    onClick={() => {
+                      if (learned[term.toLowerCase()] && !window.confirm(`Remove "${term}"? It was added automatically and won't be added again.`)) return;
+                      run(() => removeGlossaryTerm(term));
+                    }}
                     aria-label={`Remove ${term}`}
                   >
                     Remove
@@ -230,6 +244,8 @@ export default function SettingsScreen({
         Words the doctor says to start a section, added to the ones always understood.
         {!isAdmin && " Only a lab admin can change them."}
       </p>
+
+      <HoldKeySetting />
 
       <h2 className={styles.groupLabel}>Members</h2>
       <div className={styles.group}>

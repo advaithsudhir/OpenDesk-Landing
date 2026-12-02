@@ -1,0 +1,107 @@
+"use client";
+
+// Left column on computers: the lab's cases with search and filters.
+// "/" focuses the search box (see CaseView's shortcuts).
+
+import Link from "next/link";
+import { useMemo, useState } from "react";
+import type { CaseRow } from "@/lib/app/cases";
+import { dayLabel, formatTime } from "@/lib/app/format";
+import styles from "../ui.module.css";
+import { PlusIcon } from "./Icons";
+
+const FILTERS = [
+  { key: "all", label: "All" },
+  { key: "pending_micro", label: "Pending" },
+  { key: "to_review", label: "Review" },
+  { key: "sent", label: "Sent" },
+] as const;
+
+const STATUS: Record<string, [string, string]> = {
+  pending_micro: ["Pending microscopy", styles.amber],
+  to_review: ["To review", styles.blue],
+  sent: ["Sent", styles.green],
+  draft: ["Draft", styles.amber],
+};
+
+export const QUEUE_SEARCH_ID = "queue-search";
+
+export default function CaseQueue({ cases, currentId, labName }: { cases: CaseRow[]; currentId: string; labName: string }) {
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<(typeof FILTERS)[number]["key"]>("all");
+
+  const shown = useMemo(() => {
+    const q = query.trim().toUpperCase().replace(/\s+/g, "");
+    return cases.filter(
+      (c) => (filter === "all" || c.status === filter) && (!q || c.biopsy_no.toUpperCase().replace(/\s+/g, "").includes(q))
+    );
+  }, [cases, query, filter]);
+
+  return (
+    <nav aria-label="Cases">
+      <div className={styles.topBar}>
+        <span className={styles.labName}>{labName}</span>
+        <Link href="/app" className={styles.iconButton} aria-label="All cases and new case">
+          <PlusIcon size={22} />
+        </Link>
+      </div>
+      <h2 className={styles.largeTitle} style={{ fontSize: 28 }}>
+        Cases
+      </h2>
+      <label htmlFor={QUEUE_SEARCH_ID} className={styles.srOnly}>
+        Search by biopsy number
+      </label>
+      <input
+        id={QUEUE_SEARCH_ID}
+        type="search"
+        className={styles.search}
+        placeholder="Search biopsy number  ( / )"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        autoCapitalize="characters"
+        spellCheck={false}
+      />
+      <div className={styles.segmented} role="group" aria-label="Filter cases by status">
+        {FILTERS.map((f) => (
+          <button
+            key={f.key}
+            type="button"
+            className={`${styles.segment} ${filter === f.key ? styles.segmentActive : ""}`}
+            aria-pressed={filter === f.key}
+            onClick={() => setFilter(f.key)}
+            style={{ fontSize: 13 }}
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
+      <div className={styles.group} style={{ marginTop: 12 }}>
+        {shown.length === 0 && <p className={styles.empty}>No cases match.</p>}
+        {shown.map((c) => {
+          const [label, cls] = STATUS[c.status] ?? [c.status, ""];
+          return (
+            <Link
+              key={c.id}
+              href={`/app/cases/${c.id}`}
+              className={`${styles.row} ${c.id === currentId ? styles.queueRowCurrent : ""}`}
+              aria-current={c.id === currentId ? "page" : undefined}
+            >
+              <div className={styles.rowMain}>
+                <div className={styles.rowTitle}>{c.biopsy_no}</div>
+                {c.specimen_label && <div className={styles.rowSub}>{c.specimen_label}</div>}
+                <div className={`${styles.rowStatus} ${cls}`} style={{ fontSize: 13 }}>
+                  {c.status === "sent" ? label : `${label} · ${c.filled} of ${c.total}`}
+                </div>
+              </div>
+              <span className={styles.rowTime} style={{ fontSize: 13, textAlign: "right" }}>
+                {dayLabel(c.created_at)}
+                <br />
+                {formatTime(c.created_at)}
+              </span>
+            </Link>
+          );
+        })}
+      </div>
+    </nav>
+  );
+}

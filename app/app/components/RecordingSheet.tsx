@@ -42,6 +42,9 @@ export default function RecordingSheet({
   defaultMode,
   onCancel,
   onDone,
+  holdKeyName,
+  stopSignal,
+  onTooShort,
 }: {
   title: string;
   biopsyNo?: string | null;
@@ -50,6 +53,12 @@ export default function RecordingSheet({
   defaultMode?: Mode;
   onCancel: () => void;
   onDone: (audio: Blob, mode: Mode) => void;
+  /** Hold-to-talk: the key being held (shown as "Release … to finish"). */
+  holdKeyName?: string | null;
+  /** Hold-to-talk: changes when the key is released → finish recording. */
+  stopSignal?: number;
+  /** Hold-to-talk: released before anything useful was recorded. */
+  onTooShort?: () => void;
 }) {
   const [phase, setPhase] = useState<"starting" | "recording" | "paused" | "error">("starting");
   const [error, setError] = useState<string | null>(null);
@@ -194,6 +203,21 @@ export default function RecordingSheet({
   }, [cleanup]);
   stopRef.current = stop;
 
+  // Hold-to-talk: releasing the key finishes the recording. Released before
+  // the microphone was ready, or after less than 0.6 s: nothing to send.
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
+  const firstSignal = useRef(stopSignal);
+  useEffect(() => {
+    if (stopSignal === undefined || stopSignal === firstSignal.current) return;
+    if (phaseRef.current === "starting" || phaseRef.current === "error" || seconds() < 0.6) {
+      (onTooShort ?? onCancel)();
+      return;
+    }
+    stop();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stopSignal]);
+
   const togglePause = () => {
     const r = recorderRef.current;
     if (!r) return;
@@ -277,7 +301,13 @@ export default function RecordingSheet({
             {phase === "starting" ? "Starting the microphone" : phase === "paused" ? "Paused" : "Recording"}
           </p>
           <p className={styles.muted} style={{ margin: 0, fontSize: 15 }} aria-hidden="true">
-            {phase === "starting" ? "Starting microphone…" : phase === "paused" ? "Paused" : "Listening"}
+            {phase === "starting"
+              ? "Starting microphone…"
+              : phase === "paused"
+                ? "Paused"
+                : holdKeyName
+                  ? `Listening — release the ${holdKeyName} to finish`
+                  : "Listening"}
           </p>
 
           <div className={styles.recorderControls}>

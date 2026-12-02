@@ -944,3 +944,230 @@ button.row {
 .inlineForm .fieldBlockInput {
   flex: 1;
 }
+
+/* ---------- Pipeline v2 UI: suggestions bar, undo, review ---------- */
+
+.suggestionBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 6px 6px 6px 14px;
+  border-radius: 12px;
+  background: var(--card);
+}
+
+.suggestionBarTitle {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.suggestionBar .textButton {
+  font-size: 15px;
+}
+
+.flashSection {
+  animation: flash 2.4s ease-out;
+}
+
+@keyframes flash {
+  0%,
+  30% {
+    background: #e6eef8;
+  }
+  100% {
+    background: transparent;
+  }
+}
+
+.currentMark {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.chip {
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--divider);
+  border-radius: 18px;
+  background: #fff;
+  color: var(--label);
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.versionRow {
+  display: block;
+  padding: 12px 16px;
+}
+
+.versionRow + .versionRow {
+  border-top: 0.5px solid var(--divider);
+}
+
+.versionMeta {
+  font-size: 13px;
+  color: var(--secondary);
+}
+
+.versionText {
+  margin: 6px 0 0;
+  font-size: 15px;
+  white-space: pre-wrap;
+}
+
+.versionBefore {
+  color: var(--secondary);
+  text-decoration: line-through;
+}
+
+.kbd {
+  display: inline-block;
+  min-width: 26px;
+  padding: 2px 6px;
+  border: 1px solid var(--divider);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  background: #fff;
+  font-size: 13px;
+  font-family: inherit;
+  text-align: center;
+}
+
+.dialogCard {
+  width: 100%;
+  max-width: 420px;
+  margin: 16px;
+  padding: 20px;
+  border-radius: 14px;
+  background: var(--card);
+}
+
+/* ---------- Computer layout: three columns (1100px and wider) ---------- */
+
+.queueCol,
+.reviewCol,
+.desktopOnly,
+.reportHeader {
+  display: none;
+}
+
+@media (min-width: 1100px) {
+  .workspace {
+    display: grid;
+    grid-template-columns: 300px minmax(0, 1fr) 360px;
+    height: 100dvh;
+  }
+
+  .queueCol,
+  .reviewCol {
+    display: block;
+    height: 100dvh;
+    overflow-y: auto;
+    padding: 12px 16px 24px;
+    background: var(--bg);
+  }
+
+  .queueCol {
+    border-right: 0.5px solid #d1d1d6;
+  }
+
+  .reviewCol {
+    border-left: 0.5px solid #d1d1d6;
+  }
+
+  .desktopOnly {
+    display: initial;
+  }
+
+  .phoneOnly {
+    display: none !important;
+  }
+
+  .reportCol {
+    height: 100dvh;
+    overflow-y: auto;
+    max-width: none;
+    margin: 0;
+    padding: 0 32px 140px;
+  }
+
+  .reportCol .navBar {
+    margin: 0 -32px;
+    padding: 0 24px;
+  }
+
+  .reportPaper {
+    max-width: 760px;
+    margin: 16px auto 0;
+    padding: 28px 36px 36px;
+    border-radius: 6px;
+    background: #fff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  }
+
+  .reportHeader {
+    display: block;
+    margin-bottom: 8px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--divider);
+  }
+
+  .reportPaper .group {
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .reportPaper .groupLabel {
+    margin-left: 0;
+    margin-right: 0;
+  }
+
+  .reportPaper .section {
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  .reportPaper .section + .section::before {
+    left: 0;
+  }
+
+  .stickyBottom {
+    left: 300px;
+    right: 360px;
+  }
+
+  .queueRowCurrent {
+    background: #e6eef8;
+  }
+
+  .reviewItem {
+    display: block;
+    width: 100%;
+    padding: 10px 12px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    text-align: left;
+    font-size: 15px;
+    cursor: pointer;
+  }
+
+  .reviewItem + .reviewItem {
+    margin-top: 2px;
+  }
+
+  .reviewItemCurrent {
+    background: var(--card);
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+}

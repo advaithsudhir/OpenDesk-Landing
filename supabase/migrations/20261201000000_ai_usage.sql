@@ -8,8 +8,12 @@
 -- Written by the server pipeline with the service-role client. Lab members
 -- can read their lab's rows. Nobody can update or delete a row, the service
 -- role included (forbid_audit_change trigger below).
+--
+-- Safe to re-run: every statement checks before it creates, adds or drops.
+-- If you re-run an older migration, re-run every later one after it, in
+-- order, so the newest version of each function and policy wins.
 
-create table public.ai_usage (
+create table if not exists public.ai_usage (
   id uuid primary key default gen_random_uuid(),
   case_id uuid not null references public.cases (id) on delete cascade,
   step text not null check (step in ('transcription', 'splitter', 'cleaner', 'checker')),
@@ -26,12 +30,13 @@ create table public.ai_usage (
   created_at timestamptz not null default now()
 );
 
-create index ai_usage_case_id_idx on public.ai_usage (case_id);
+create index if not exists ai_usage_case_id_idx on public.ai_usage (case_id);
 
 alter table public.ai_usage enable row level security;
 
 -- Read: members of the case's lab. No insert, update or delete policy for
 -- logged-in users, so only the server (service role) can add rows.
+drop policy if exists "Members can view their lab's AI usage" on public.ai_usage;
 create policy "Members can view their lab's AI usage"
   on public.ai_usage for select to authenticated
   using (public.is_case_member(case_id));
@@ -39,6 +44,7 @@ create policy "Members can view their lab's AI usage"
 -- Append-only for everyone, the service role and SQL Editor included.
 -- As with section_history and email_log, a case with usage rows can no
 -- longer be deleted.
+drop trigger if exists ai_usage_append_only on public.ai_usage;
 create trigger ai_usage_append_only
   before update or delete on public.ai_usage
   for each row execute function public.forbid_audit_change();

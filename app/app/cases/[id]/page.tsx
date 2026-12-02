@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { loadCaseRows } from "@/lib/app/cases";
 import { canEditContent, getAppContext } from "@/lib/app/context";
 import { getReportType, sectionKeys } from "@/config/report-types";
 import type { Suggestion } from "@/lib/pipeline/suggestions";
@@ -12,7 +13,7 @@ export default async function CasePage({ params }: { params: Promise<{ id: strin
   const { supabase, user, lab, role } = await getAppContext();
   if (!lab) return <NoLab />;
 
-  const [caseRes, sectionsRes, unplacedRes, membersRes] = await Promise.all([
+  const [caseRes, sectionsRes, unplacedRes, membersRes, queue, blanksRes] = await Promise.all([
     supabase
       .from("cases")
       .select("*") // "*": works before and after the report_type migration
@@ -29,6 +30,16 @@ export default async function CasePage({ params }: { params: Promise<{ id: strin
       .is("resolution", null)
       .order("created_at"),
     supabase.from("lab_members").select("user_id, full_name").eq("lab_id", lab.id),
+    loadCaseRows(supabase, lab.id),
+    // Values this lab typed before for template blanks (quick options).
+    supabase
+      .from("suggestion_feedback")
+      .select("heard_text, final_text")
+      .eq("lab_id", lab.id)
+      .eq("kind", "template_blank")
+      .eq("accepted", true)
+      .order("created_at", { ascending: false })
+      .limit(300),
   ]);
   if (!caseRes.data) notFound();
 
@@ -51,6 +62,17 @@ export default async function CasePage({ params }: { params: Promise<{ id: strin
     (membersRes.data ?? []).map((m) => [m.user_id, m.full_name || (m.user_id === user.id ? "You" : "A lab member")])
   );
 
+  const counts = new Map<string, Map<string, number>>();
+  for (const r of blanksRes.error ? [] : blanksRes.data ?? []) {
+    if (!r.final_text) continue;
+    const m = counts.get(r.heard_text) ?? new Map<string, number>();
+    m.set(r.final_text, (m.get(r.final_text) ?? 0) + 1);
+    counts.set(r.heard_text, m);
+  }
+  const blankOptions = Object.fromEntries(
+    [...counts].map(([blank, m]) => [blank, [...m].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([v]) => v)])
+  );
+
   return (
     <CaseView
       caseInfo={caseRes.data}
@@ -59,6 +81,9 @@ export default async function CasePage({ params }: { params: Promise<{ id: strin
       memberNames={memberNames}
       canReview={canEditContent(role)}
       currentUserId={user.id}
+      queue={queue.cases}
+      labName={lab.name}
+      blankOptions={blankOptions}
     />
   );
 }

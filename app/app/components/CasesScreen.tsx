@@ -2,20 +2,14 @@
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
+import type { CaseRow } from "@/lib/app/cases";
 import { dayKey, dayLabel, formatTime } from "@/lib/app/format";
+import { keyLabel, useHoldToTalk } from "@/lib/app/holdToTalk";
 import styles from "../ui.module.css";
 import { ChevronRight, PlusIcon } from "./Icons";
 import NewCaseFlow from "./NewCaseFlow";
 
-export type CaseRow = {
-  id: string;
-  biopsy_no: string;
-  specimen_label: string | null;
-  status: string;
-  created_at: string;
-  filled: number;
-  sent_at: string | null;
-};
+export type { CaseRow };
 
 const FILTERS = [
   { key: "all", label: "All" },
@@ -30,11 +24,11 @@ function statusLine(c: CaseRow): { text: string; className: string } {
     case "sent":
       return { text: c.sent_at ? `Sent ${formatTime(c.sent_at)}` : "Sent", className: styles.green };
     case "to_review":
-      return { text: `To review · ${c.filled} of 5`, className: styles.blue };
+      return { text: `To review · ${c.filled} of ${c.total}`, className: styles.blue };
     case "pending_micro":
-      return { text: `Pending microscopy · ${c.filled} of 5`, className: styles.amber };
+      return { text: `Pending microscopy · ${c.filled} of ${c.total}`, className: styles.amber };
     default:
-      return { text: `Draft · ${c.filled} of 5`, className: styles.amber };
+      return { text: `Draft · ${c.filled} of ${c.total}`, className: styles.amber };
   }
 }
 
@@ -54,6 +48,19 @@ export default function CasesScreen({
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<FilterKey>("all");
   const [newCase, setNewCase] = useState(false);
+  // Hold-to-talk (computers): hold the key to dictate a new case, release to process.
+  const [holding, setHolding] = useState(false);
+  const [stopSignal, setStopSignal] = useState(0);
+  const [hint, setHint] = useState<string | null>(null);
+  const holdKey = useHoldToTalk(
+    !newCase || holding,
+    () => {
+      setHint(null);
+      setHolding(true);
+      setNewCase(true);
+    },
+    () => setStopSignal((n) => n + 1)
+  );
 
   const groups = useMemo(() => {
     const q = query.trim().toUpperCase().replace(/\s+/g, "");
@@ -141,7 +148,27 @@ export default function CasesScreen({
         ))
       )}
 
-      {newCase && <NewCaseFlow labId={labId} biopsyPattern={biopsyPattern} onClose={() => setNewCase(false)} />}
+      {hint && <p className={`${styles.notice} ${styles.noticeAmber}`}>{hint}</p>}
+      <p className={`${styles.hint} ${styles.desktopOnly}`} style={{ display: undefined, margin: "16px 4px 0" }}>
+        Tip: hold the {keyLabel(holdKey)} to dictate a new case; release it to process.
+      </p>
+      {newCase && (
+        <NewCaseFlow
+          labId={labId}
+          biopsyPattern={biopsyPattern}
+          holdKeyName={holding ? keyLabel(holdKey) : null}
+          stopSignal={holding ? stopSignal : undefined}
+          onTooShort={() => {
+            setHolding(false);
+            setNewCase(false);
+            setHint(`Hold the ${keyLabel(holdKey)} down while you speak, then let go.`);
+          }}
+          onClose={() => {
+            setHolding(false);
+            setNewCase(false);
+          }}
+        />
+      )}
     </main>
   );
 }

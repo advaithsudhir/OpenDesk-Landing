@@ -34,10 +34,17 @@ export default function NewCaseFlow({
   labId,
   biopsyPattern,
   onClose,
+  holdKeyName,
+  stopSignal,
+  onTooShort,
 }: {
   labId: string;
   biopsyPattern: string | null;
   onClose: () => void;
+  /** Hold-to-talk on computers (see RecordingSheet). */
+  holdKeyName?: string | null;
+  stopSignal?: number;
+  onTooShort?: () => void;
 }) {
   const [stage, setStage] = useState<"recording" | "processing" | "confirm">("recording");
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -62,7 +69,14 @@ export default function NewCaseFlow({
   }
   return (
     <>
-      <RecordingSheet title="New case" onCancel={onClose} onDone={(audio) => process(audio)} />
+      <RecordingSheet
+        title="New case"
+        onCancel={onClose}
+        onDone={(audio) => process(audio)}
+        holdKeyName={holdKeyName}
+        stopSignal={stopSignal}
+        onTooShort={onTooShort}
+      />
       {error && (
         <div className={styles.backdrop} style={{ alignItems: "center", padding: 16 }} role="alertdialog" aria-label="Error">
           <div className={styles.sheet} style={{ borderRadius: 12, padding: 16 }}>

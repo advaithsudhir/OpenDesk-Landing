@@ -345,7 +345,11 @@ Each section stores its pending suggestions (`case_sections.suggestions`), the C
 
 Accepting re-runs the code checks for that section (no AI): code issues and unfilled-blank issues are recalculated, the Checker's issues are kept. Rejecting only removes the suggestion. A suggestion whose words were changed since (by an edit) can no longer be accepted: the app says so.
 
-Every accept or reject is recorded in `suggestion_feedback` (lab, report type, kind, heard text, suggested text, final text, accepted, who, when; no patient information). A **term** correction accepted 3 or more times is added to the lab's glossary automatically. The 20 most recent accepted corrections are given to the Cleaner as PAST CORRECTIONS.
+**"Accept all safe"** accepts only confident (high) word suggestions (possible mishearing / term) in sections no check has flagged. **Approving** with suggestions still pending asks first: "N suggestions not reviewed" → *Review* (jumps to the first) or *Keep all as said* (rejects them all, each recorded in `suggestion_feedback`, then continues). A case is never sent with suggestions silently pending.
+
+**Versions and undo.** Every change is a version in `section_history` (`source`: dictation, manual_edit, suggestion, move, undo, restore), with the section's state just before it. *Undo* reverses the latest change that hasn't been undone (a moved text in both sections at once) and is itself a new entry; *Earlier versions* lists every change and can restore any of them (also a new entry). History is never deleted.
+
+Every accept or reject is recorded in `suggestion_feedback` (lab, report type, kind, heard text, suggested text, final text, accepted, who, when; no patient information). A **term** correction accepted 3 or more times is added to the lab's glossary automatically (recorded in `glossary_learning`; the glossary screen shows it as "Added automatically" with the date). If a doctor or admin removes such a word, the removal is remembered and it is never added automatically again. The 20 most recent accepted corrections are given to the Cleaner as PAST CORRECTIONS.
 
 ## 5. How the results decide the section status
 

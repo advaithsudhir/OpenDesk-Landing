@@ -1,16 +1,25 @@
 "use client";
 
+// The case page. Phone: one column, as before. Computer (1100px+): three
+// columns — case queue | the report, editable inline | suggestions and
+// issues — with keyboard shortcuts and hold-to-talk dictation.
+
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Fragment, useState } from "react";
-import { ApiError, sendAudio, sendJson, type Unassigned } from "@/lib/app/api";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getReportType, isBold, sectionKeys, sectionLabel, type ReportType } from "@/config/report-types";
+import { ApiError, sendAudio, sendJson, type Unassigned } from "@/lib/app/api";
+import type { CaseRow } from "@/lib/app/cases";
 import { formatWhen, STATUS_LABELS } from "@/lib/app/format";
+import { isTyping, keyLabel, useHoldToTalk } from "@/lib/app/holdToTalk";
 import { locate, type Suggestion } from "@/lib/pipeline/suggestions";
 import styles from "../ui.module.css";
+import CaseQueue, { QUEUE_SEARCH_ID } from "./CaseQueue";
 import { ChevronLeft, MicIcon } from "./Icons";
 import ProcessingSheet from "./ProcessingSheet";
 import RecordingSheet, { type Mode } from "./RecordingSheet";
+import ShortcutHelp from "./ShortcutHelp";
+import VersionsSheet from "./VersionsSheet";
 
 type SectionKey = string;
 
@@ -54,12 +63,28 @@ const STATUS_CLASS: Record<string, string> = {
 
 type Target = { kind: "section"; key: SectionKey } | { kind: "case" };
 
+/** Everything that wants the doctor's attention, in report order (J/K moves through it). */
+type ReviewItem =
+  | { kind: "suggestion"; id: string; section: CaseSection; suggestion: Suggestion }
+  | { kind: "issue"; id: string; section: CaseSection }
+  | { kind: "unplaced"; id: string; item: UnplacedItem };
+
+/** Accept-all only takes these: confident word fixes in sections no check has flagged. */
+const isSafe = (s: Suggestion, section: CaseSection) =>
+  (s.kind === "possible_mishearing" || s.kind === "term") &&
+  s.confidence === "high" &&
+  !section.needs_review &&
+  section.issues.length === 0;
+
 export default function CaseView({
   caseInfo,
   sections,
   unplaced,
   memberNames,
   canReview,
+  queue,
+  labName,
+  blankOptions,
 }: {
   caseInfo: CaseInfo;
   sections: CaseSection[];
@@ -67,11 +92,17 @@ export default function CaseView({
   memberNames: Record<string, string>;
   canReview: boolean;
   currentUserId: string;
+  /** The lab's cases, for the computer's left column. */
+  queue: CaseRow[];
+  labName: string;
+  /** Values this lab typed before for each template blank, e.g. { "[serosa]": ["smooth", "congested"] }. */
+  blankOptions: Record<string, string[]>;
 }) {
   const router = useRouter();
   const rt = getReportType(caseInfo.report_type);
-  const label = (k: SectionKey) => sectionLabel(rt, k);
+  const label = useCallback((k: SectionKey) => sectionLabel(rt, k), [rt]);
   const total = rt.sections.length;
+
   const [recording, setRecording] = useState<Target | null>(null);
   const [processing, setProcessing] = useState<{ title: string; splitting: boolean } | null>(null);
   const [editing, setEditing] = useState<SectionKey | null>(null);
@@ -79,26 +110,75 @@ export default function CaseView({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [openMark, setOpenMark] = useState<string | null>(null);
+  const [currentId, setCurrentId] = useState<string | null>(null);
   const [moveTo, setMoveTo] = useState<Record<string, SectionKey>>({});
-  // The likely section is pre-selected, so moving is one tap.
-  const moveTarget = (item: UnplacedItem): SectionKey | null => moveTo[item.id] ?? item.likely_section ?? null;
+  const [versionsFor, setVersionsFor] = useState<CaseSection | null>(null);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [approveAsk, setApproveAsk] = useState(false);
+  const [flash, setFlash] = useState<Set<string>>(new Set());
+  const pendingFlash = useRef<string[] | null>(null);
+  const lastChanged = useRef<SectionKey | null>(null);
+  // Hold-to-talk.
+  const [holding, setHolding] = useState(false);
+  const [stopSignal, setStopSignal] = useState(0);
 
-  const byKey = new Map(sections.map((s) => [s.section_key, s]));
+  const moveTarget = (item: UnplacedItem): SectionKey | null => moveTo[item.id] ?? item.likely_section ?? null;
+  const byKey = useMemo(() => new Map(sections.map((s) => [s.section_key, s])), [sections]);
   const filled = sections.filter((s) => s.text.trim()).length;
   const reviewCount = sections.filter((s) => s.needs_review).length;
   const anyText = filled > 0;
 
+  const items: ReviewItem[] = useMemo(() => {
+    const out: ReviewItem[] = unplaced.map((u) => ({ kind: "unplaced" as const, id: `unplaced-${u.id}`, item: u }));
+    for (const key of sectionKeys(rt)) {
+      const s = byKey.get(key);
+      if (!s) continue;
+      if (s.needs_review) out.push({ kind: "issue", id: `issue-${s.id}`, section: s });
+      for (const g of [...s.suggestions].sort((a, b) => a.start - b.start)) {
+        out.push({ kind: "suggestion", id: g.id, section: s, suggestion: g });
+      }
+    }
+    return out;
+  }, [unplaced, byKey, rt]);
+  const suggestionCount = items.filter((i) => i.kind === "suggestion").length;
+  const safe = items.filter((i): i is Extract<ReviewItem, { kind: "suggestion" }> => i.kind === "suggestion" && isSafe(i.suggestion, i.section));
+  const current = items.find((i) => i.id === currentId) ?? null;
+  const sheetOpen = !!(recording || processing || versionsFor || helpOpen || approveAsk);
+
   const fail = (err: unknown) =>
     setError(err instanceof ApiError ? err.message : "Couldn't reach the server. Check your connection and try again.");
+
+  // After a dictation, light up the sections that got text once the page has the new text.
+  useEffect(() => {
+    const keys = pendingFlash.current;
+    if (!keys) return;
+    pendingFlash.current = null;
+    setFlash(new Set(keys));
+    const first = sections.find((s) => keys.includes(s.section_key));
+    if (first) document.getElementById(`section-${first.section_key}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    const t = window.setTimeout(() => setFlash(new Set()), 2600);
+    return () => window.clearTimeout(t);
+  }, [sections]);
+
+  const goTo = useCallback((item: ReviewItem | null) => {
+    setCurrentId(item?.id ?? null);
+    if (!item) return;
+    const el =
+      item.kind === "suggestion"
+        ? document.getElementById(`mark-${item.id}`)
+        : item.kind === "issue"
+          ? document.getElementById(`section-${item.section.section_key}`)
+          : document.getElementById(item.id);
+    el?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, []);
 
   /* ---------- Dictation ---------- */
 
   const onRecorded = async (audio: Blob, mode: Mode) => {
     const target = recording!;
     setRecording(null);
-    const title = target.kind === "case" ? "Dictate case" : label(target.key);
-    setProcessing({ title, splitting: target.kind === "case" });
+    setHolding(false);
+    setProcessing({ title: target.kind === "case" ? "Dictate case" : label(target.key), splitting: target.kind === "case" });
     setError(null);
     setNotice(null);
     try {
@@ -107,24 +187,19 @@ export default function CaseView({
         unassigned: Unassigned[];
         biopsy_heard: string | null;
         biopsy_matches_case: boolean | null;
-      }>(
-        "/api/dictate",
-        { case_id: caseInfo.id, mode, section_key: target.kind === "section" ? target.key : null },
-        audio
-      );
-      const parts: string[] = [];
-      parts.push(
-        res.sections.length
-          ? `Updated ${res.sections.map((s) => label(s.section_key)).join(", ")}.`
-          : "No report text was heard."
-      );
+      }>("/api/dictate", { case_id: caseInfo.id, mode, section_key: target.kind === "section" ? target.key : null }, audio);
+      const parts = [
+        res.sections.length ? `Updated ${res.sections.map((s) => label(s.section_key)).join(", ")}.` : "No report text was heard.",
+      ];
       const toCheck = res.sections.reduce((n, s) => n + (s.suggestions?.length ?? 0), 0);
       if (toCheck) parts.push(`${toCheck} suggestion${toCheck === 1 ? "" : "s"} to check (underlined).`);
-      if (res.unassigned.length) parts.push(`${res.unassigned.length} not placed — see below.`);
+      if (res.unassigned.length) parts.push(`${res.unassigned.length} not placed — see above.`);
       if (res.biopsy_matches_case === false) {
         parts.push(`You said biopsy ${res.biopsy_heard}, but this case is ${caseInfo.biopsy_no}. Check you're on the right case.`);
       }
       setNotice(parts.join(" "));
+      pendingFlash.current = res.sections.map((s) => s.section_key);
+      if (res.sections[0]) lastChanged.current = res.sections[0].section_key;
       router.refresh();
     } catch (err) {
       fail(err);
@@ -133,12 +208,22 @@ export default function CaseView({
     }
   };
 
-  /* ---------- Section edits ---------- */
+  const holdKey = useHoldToTalk(
+    !sheetOpen || holding,
+    () => {
+      setError(null);
+      setHolding(true);
+      setRecording({ kind: "case" });
+    },
+    () => setStopSignal((n) => n + 1)
+  );
+
+  /* ---------- Section edits, undo, review ---------- */
 
   const startEdit = (s: CaseSection) => {
     setEditing(s.section_key);
     setEditText(s.text);
-    setOpenMark(null);
+    setCurrentId(null);
   };
 
   const saveEdit = async (s: CaseSection) => {
@@ -147,6 +232,22 @@ export default function CaseView({
     try {
       await sendJson(`/api/sections/${s.id}`, "PATCH", { text: editText });
       setEditing(null);
+      lastChanged.current = s.section_key;
+      router.refresh();
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const undo = async (s: CaseSection) => {
+    setBusy(`undo-${s.id}`);
+    setError(null);
+    try {
+      await sendJson(`/api/sections/${s.id}/undo`, "POST", {});
+      setEditing(null);
+      setNotice(`Undone in ${label(s.section_key)}. (It's kept in Earlier versions.)`);
       router.refresh();
     } catch (err) {
       fail(err);
@@ -173,13 +274,17 @@ export default function CaseView({
   const respond = async (section: CaseSection, s: Suggestion, action: "accept" | "reject", text?: string) => {
     setBusy(s.id);
     setError(null);
+    // The next item to look at, once this one is gone.
+    const idx = items.findIndex((i) => i.id === s.id);
+    const next = items.slice(idx + 1).find((i) => i.kind === "suggestion") ?? null;
     try {
       const res = await sendJson<{ glossary_added: string | null }>(`/api/sections/${section.id}/suggestions`, "POST", {
         suggestion_id: s.id,
         action,
         text: text ?? null,
       });
-      setOpenMark(null);
+      lastChanged.current = s.kind === "placement" && action === "accept" ? (s.target_section ?? section.section_key) : section.section_key;
+      setCurrentId(next?.id ?? null);
       if (action === "accept" && s.kind === "placement") setNotice(`Moved to ${label(s.target_section ?? "")}.`);
       if (res.glossary_added) setNotice(`"${res.glossary_added}" was added to the lab's glossary.`);
       router.refresh();
@@ -187,6 +292,24 @@ export default function CaseView({
       fail(err);
     } finally {
       setBusy(null);
+    }
+  };
+
+  const acceptAllSafe = async () => {
+    setBusy("accept-all");
+    setError(null);
+    let done = 0;
+    try {
+      for (const it of safe) {
+        await sendJson(`/api/sections/${it.section.id}/suggestions`, "POST", { suggestion_id: it.id, action: "accept" });
+        done++;
+      }
+      setNotice(`Accepted ${done} suggestion${done === 1 ? "" : "s"}.`);
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBusy(null);
+      router.refresh();
     }
   };
 
@@ -200,6 +323,7 @@ export default function CaseView({
     try {
       await sendJson(`/api/unplaced/${item.id}`, "PATCH", { action: "move", section_key: key, mode: "append" });
       setNotice(`Added to ${label(key)}.`);
+      pendingFlash.current = [key];
       router.refresh();
     } catch (err) {
       fail(err);
@@ -235,6 +359,89 @@ export default function CaseView({
             ? "Only a doctor can approve."
             : null;
 
+  const approve = () => {
+    if (approveBlocked) return;
+    // Never send with suggestions silently pending.
+    if (suggestionCount > 0) return setApproveAsk(true);
+    setNotice("Email sending comes in Phase 5.");
+  };
+
+  const keepAllAndApprove = async () => {
+    setBusy("keep-all");
+    setError(null);
+    try {
+      await sendJson(`/api/cases/${caseInfo.id}/keep-all`, "POST", {});
+      setApproveAsk(false);
+      setNotice("All suggestions kept as said. Email sending comes in Phase 5.");
+      router.refresh();
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /* ---------- Keyboard shortcuts ---------- */
+
+  const handlers = useRef({ goTo, respond, undo, approve, items, current, byKey, editing, editText });
+  handlers.current = { goTo, respond, undo, approve, items, current, byKey, editing, editText };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (sheetOpen) return; // sheets handle their own keys (Esc closes them)
+      const h = handlers.current;
+      const mod = e.ctrlKey || e.metaKey;
+
+      if (isTyping(e.target)) {
+        // In a section's text box: Ctrl+Z with no unsaved typing undoes that section; Ctrl+Enter saves.
+        const editingSection = h.editing ? h.byKey.get(h.editing) : null;
+        if (editingSection && mod && e.key.toLowerCase() === "z" && !e.shiftKey && h.editText === editingSection.text) {
+          e.preventDefault();
+          void h.undo(editingSection);
+        }
+        return;
+      }
+
+      if (mod && e.key === "Enter") {
+        e.preventDefault();
+        h.approve();
+      } else if (mod && e.key.toLowerCase() === "z" && !e.shiftKey) {
+        const key = (h.current && "section" in h.current ? h.current.section.section_key : null) ?? lastChanged.current;
+        const s = key ? h.byKey.get(key) : null;
+        if (s) {
+          e.preventDefault();
+          void h.undo(s);
+        }
+      } else if (mod || e.altKey) {
+        return;
+      } else if (e.key === "?") {
+        e.preventDefault();
+        setHelpOpen(true);
+      } else if (e.key === "/") {
+        const search = document.getElementById(QUEUE_SEARCH_ID);
+        if (search && search.offsetParent) {
+          e.preventDefault();
+          search.focus();
+        }
+      } else if (e.key === "j" || e.key === "k") {
+        e.preventDefault();
+        const idx = h.items.findIndex((i) => i.id === h.current?.id);
+        const next = e.key === "j" ? h.items[idx + 1] ?? h.items[0] : h.items[idx - 1] ?? h.items[h.items.length - 1];
+        h.goTo(next ?? null);
+      } else if (e.key === "Tab" && h.current?.kind === "suggestion" && !e.shiftKey) {
+        // Tab accepts only while a suggestion is selected (J/K or a tap); otherwise Tab moves focus as usual.
+        e.preventDefault();
+        if (h.current.suggestion.kind === "template_blank") document.getElementById(`blank-input-${h.current.id}`)?.focus();
+        else void h.respond(h.current.section, h.current.suggestion, "accept");
+      } else if (e.key === "Escape" && h.current?.kind === "suggestion") {
+        e.preventDefault();
+        void h.respond(h.current.section, h.current.suggestion, "reject");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [sheetOpen]);
+
   /* ---------- Render ---------- */
 
   const lastEdit = (keys: SectionKey[]) => {
@@ -247,255 +454,383 @@ export default function CaseView({
     return `${who} · ${formatWhen(latest.last_edited_at!)}`;
   };
 
+  const suggestionCard = (it: Extract<ReviewItem, { kind: "suggestion" }>) => (
+    <SuggestionCard
+      key={it.id}
+      suggestion={it.suggestion}
+      reportType={rt}
+      busy={busy === it.id}
+      options={blankOptions[it.suggestion.current_text] ?? []}
+      onRespond={(s, action, text) => respond(it.section, s, action, text)}
+    />
+  );
+
   return (
     <>
-      <main className={`${styles.page} ${styles.pageWithSticky}`}>
-        <div className={styles.navBar}>
-          <Link href="/app" className={styles.backLink}>
-            <ChevronLeft />
-            Cases
-          </Link>
-          <h1 className={styles.navTitle}>{caseInfo.biopsy_no}</h1>
-          <span />
-        </div>
+      <div className={styles.workspace}>
+        <aside className={styles.queueCol}>
+          <CaseQueue cases={queue} currentId={caseInfo.id} labName={labName} />
+        </aside>
 
-        <div className={styles.progressWrap}>
-          <div className={styles.progressText}>
-            <span id="progress-label">{filled} of {total} complete</span>
-            <span className={STATUS_CLASS[caseInfo.status] ?? ""}>{STATUS_LABELS[caseInfo.status] ?? caseInfo.status}</span>
+        <main className={`${styles.page} ${styles.pageWithSticky} ${styles.reportCol}`}>
+          <div className={styles.navBar}>
+            <Link href="/app" className={`${styles.backLink} ${styles.phoneOnly}`}>
+              <ChevronLeft />
+              Cases
+            </Link>
+            <span className={styles.desktopOnly} />
+            <h1 className={styles.navTitle}>{caseInfo.biopsy_no}</h1>
+            <span style={{ justifySelf: "end" }}>
+              <button
+                type="button"
+                className={`${styles.textButton} ${styles.desktopOnly}`}
+                onClick={() => setHelpOpen(true)}
+                aria-label="Keyboard shortcuts"
+              >
+                ?
+              </button>
+            </span>
           </div>
-          <div
-            className={styles.progressTrack}
-            role="progressbar"
-            aria-labelledby="progress-label"
-            aria-valuemin={0}
-            aria-valuemax={total}
-            aria-valuenow={filled}
-          >
-            <div className={styles.progressFill} style={{ width: `${(filled / total) * 100}%` }} />
+
+          <div className={styles.progressWrap}>
+            <div className={styles.progressText}>
+              <span id="progress-label">
+                {filled} of {total} complete
+              </span>
+              <span className={STATUS_CLASS[caseInfo.status] ?? ""}>{STATUS_LABELS[caseInfo.status] ?? caseInfo.status}</span>
+            </div>
+            <div className={styles.progressTrack} role="progressbar" aria-labelledby="progress-label" aria-valuemin={0} aria-valuemax={total} aria-valuenow={filled}>
+              <div className={styles.progressFill} style={{ width: `${(filled / total) * 100}%` }} />
+            </div>
           </div>
-          {caseInfo.specimen_label && <p className={styles.hint}>{caseInfo.specimen_label}</p>}
-        </div>
 
-        {caseInfo.edited_after_sending && (
-          <p className={`${styles.notice} ${styles.noticeAmber}`}>
-            Edited after sending. The emailed report no longer matches this case.
-          </p>
-        )}
-
-        <button
-          type="button"
-          className={`${styles.button} ${styles.buttonBlock}`}
-          style={{ marginTop: 16 }}
-          onClick={() => setRecording({ kind: "case" })}
-        >
-          <MicIcon />
-          Dictate
-        </button>
-        <p className={styles.hint} style={{ textAlign: "center" }}>
-          Say the section names, e.g. “Microscopy … Diagnosis …”
-        </p>
-
-        <div aria-live="polite">
-          {notice && <p className={styles.notice}>{notice}</p>}
-          {error && (
-            <p className={styles.error} role="alert">
-              {error}
-            </p>
+          {suggestionCount > 0 && (
+            <div className={styles.suggestionBar}>
+              <button type="button" className={styles.suggestionBarTitle} style={{ border: 0, background: "none", padding: 0, cursor: "pointer" }} onClick={() => goTo(items.find((i) => i.kind === "suggestion") ?? null)}>
+                Suggestions ({suggestionCount})
+              </button>
+              <button
+                type="button"
+                className={`${styles.textButton} ${styles.textButtonStrong}`}
+                disabled={safe.length === 0 || !!busy}
+                onClick={acceptAllSafe}
+                title="Accepts only confident word fixes in sections that no check has flagged"
+              >
+                {busy === "accept-all" ? "Accepting…" : safe.length ? `Accept all safe (${safe.length})` : "Accept all safe"}
+              </button>
+            </div>
           )}
-        </div>
 
-        {unplaced.length > 0 && (
-          <section aria-labelledby="unplaced-title">
-            <h2 id="unplaced-title" className={styles.groupLabel}>
-              Not placed
-            </h2>
-            <div className={styles.group}>
-              {unplaced.map((item) => (
-                <div key={item.id} className={`${styles.section}`}>
-                  <p style={{ margin: 0 }}>“{item.text}”</p>
-                  <p className={styles.hint} style={{ marginTop: 2 }}>
-                    {item.reason}
-                  </p>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", marginTop: 8 }}>
-                    <label htmlFor={`move-${item.id}`} className={styles.srOnly}>
-                      Section to move this text into
-                    </label>
-                    <select
-                      id={`move-${item.id}`}
-                      className={styles.select}
-                      value={moveTarget(item) ?? ""}
-                      onChange={(e) => setMoveTo((m) => ({ ...m, [item.id]: e.target.value as SectionKey }))}
-                    >
-                      <option value="" disabled>
-                        Move to…
-                      </option>
-                      {sectionKeys(rt).map((k) => (
-                        <option key={k} value={k}>
-                          {label(k)}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      className={`${styles.button} ${styles.buttonSmall}`}
-                      disabled={!moveTarget(item) || !!processing}
-                      onClick={() => moveItem(item)}
-                    >
-                      Move
-                    </button>
-                    {canReview && (
-                      <button
-                        type="button"
-                        className={`${styles.textButton} ${styles.destructive}`}
-                        disabled={busy === `dismiss-${item.id}`}
-                        onClick={() => dismissItem(item)}
+          {caseInfo.edited_after_sending && (
+            <p className={`${styles.notice} ${styles.noticeAmber}`}>Edited after sending. The emailed report no longer matches this case.</p>
+          )}
+
+          <button type="button" className={`${styles.button} ${styles.buttonBlock}`} style={{ marginTop: 16 }} onClick={() => setRecording({ kind: "case" })}>
+            <MicIcon />
+            Dictate
+          </button>
+          <p className={styles.hint} style={{ textAlign: "center" }}>
+            Say the section names, e.g. “Microscopy … Diagnosis …”
+            <span className={styles.desktopOnly}> · or hold the {keyLabel(holdKey)} to talk</span>
+          </p>
+
+          <div aria-live="polite">
+            {notice && <p className={styles.notice}>{notice}</p>}
+            {error && (
+              <p className={styles.error} role="alert">
+                {error}
+              </p>
+            )}
+          </div>
+
+          {unplaced.length > 0 && (
+            <section aria-labelledby="unplaced-title">
+              <h2 id="unplaced-title" className={styles.groupLabel}>
+                Not placed
+              </h2>
+              <div className={styles.group}>
+                {unplaced.map((item) => (
+                  <div key={item.id} id={`unplaced-${item.id}`} className={`${styles.section} ${currentId === `unplaced-${item.id}` ? styles.currentMark : ""}`}>
+                    <p style={{ margin: 0 }}>“{item.text}”</p>
+                    <p className={styles.hint} style={{ marginTop: 2 }}>
+                      {item.reason}
+                    </p>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", marginTop: 8 }}>
+                      <label htmlFor={`move-${item.id}`} className={styles.srOnly}>
+                        Section to move this text into
+                      </label>
+                      <select
+                        id={`move-${item.id}`}
+                        className={styles.select}
+                        value={moveTarget(item) ?? ""}
+                        onChange={(e) => setMoveTo((m) => ({ ...m, [item.id]: e.target.value }))}
                       >
-                        Dismiss
+                        <option value="" disabled>
+                          Move to…
+                        </option>
+                        {sectionKeys(rt).map((k) => (
+                          <option key={k} value={k}>
+                            {label(k)}
+                          </option>
+                        ))}
+                      </select>
+                      <button type="button" className={`${styles.button} ${styles.buttonSmall}`} disabled={!moveTarget(item) || !!processing} onClick={() => moveItem(item)}>
+                        Move
+                      </button>
+                      {canReview && (
+                        <button type="button" className={`${styles.textButton} ${styles.destructive}`} disabled={busy === `dismiss-${item.id}`} onClick={() => dismissItem(item)}>
+                          Dismiss
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          <div className={styles.reportPaper}>
+            <header className={styles.reportHeader}>
+              <div className={styles.versionMeta}>{labName}</div>
+              <div style={{ fontSize: 13, fontWeight: 600, letterSpacing: "0.04em", textTransform: "uppercase", marginTop: 4 }}>
+                {rt.name} report
+              </div>
+              <div style={{ fontSize: 22, fontWeight: 700, marginTop: 6 }}>{caseInfo.biopsy_no}</div>
+              {caseInfo.specimen_label && <div className={styles.muted}>{caseInfo.specimen_label}</div>}
+            </header>
+
+            {rt.groups.map((group) => {
+              const last = lastEdit(group.keys);
+              return (
+                <section key={group.title} aria-labelledby={`group-${group.title}`}>
+                  <h2 id={`group-${group.title}`} className={styles.groupLabel}>
+                    <span>{group.title}</span>
+                    {last && <span className={styles.groupLabelNote}>{last}</span>}
+                  </h2>
+                  <div className={styles.group}>
+                    {group.keys.map((key) => {
+                      const s = byKey.get(key);
+                      if (!s) return null;
+                      const isEditing = editing === key;
+                      return (
+                        <div
+                          key={key}
+                          id={`section-${key}`}
+                          className={`${styles.section} ${flash.has(key) ? styles.flashSection : ""} ${currentId === `issue-${s.id}` ? styles.currentMark : ""}`}
+                        >
+                          <div className={styles.sectionHead}>
+                            <span className={styles.sectionLabel}>{label(key)}</span>
+                            <span className={styles.sectionActions}>
+                              {s.suggestions.length > 0 && !isEditing && (
+                                <span className={styles.amber} style={{ fontSize: 13, marginRight: 4 }}>
+                                  {s.suggestions.length} to check
+                                </span>
+                              )}
+                              {!isEditing && (
+                                <button type="button" className={styles.textButton} style={{ fontSize: 15 }} onClick={() => startEdit(s)} aria-label={`Edit ${label(key)}`}>
+                                  Edit
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className={styles.textButton}
+                                style={{ fontSize: 15 }}
+                                disabled={busy === `undo-${s.id}`}
+                                onClick={() => undo(s)}
+                                aria-label={`Undo the last change in ${label(key)}`}
+                              >
+                                Undo
+                              </button>
+                              <button
+                                type="button"
+                                className={styles.textButton}
+                                style={{ fontSize: 15 }}
+                                onClick={() => setVersionsFor(s)}
+                                aria-label={`Earlier versions of ${label(key)}`}
+                              >
+                                Versions
+                              </button>
+                              <button type="button" className={styles.textButton} onClick={() => setRecording({ kind: "section", key })} aria-label={`Dictate ${label(key)}`}>
+                                <MicIcon size={20} />
+                              </button>
+                            </span>
+                          </div>
+
+                          {s.needs_review && (
+                            <div className={styles.issues} role="note">
+                              <div className={styles.issuesTitle}>Needs review</div>
+                              {s.issues.length > 0 ? (
+                                <ul>
+                                  {s.issues.map((i, n) => (
+                                    <li key={n}>
+                                      {i.message}
+                                      {i.detail?.length ? ` (${i.detail.join(", ")})` : ""}
+                                    </li>
+                                  ))}
+                                </ul>
+                              ) : (
+                                <p style={{ margin: "4px 0 0" }}>Please check this section.</p>
+                              )}
+                              {canReview ? (
+                                <button type="button" className={styles.checkedButton} disabled={busy === `review-${s.id}`} onClick={() => markChecked(s)}>
+                                  I&apos;ve checked this
+                                </button>
+                              ) : (
+                                <p style={{ margin: "6px 0 0" }}>A doctor needs to check this.</p>
+                              )}
+                            </div>
+                          )}
+
+                          {isEditing ? (
+                            <div>
+                              <label htmlFor={`edit-${key}`} className={styles.srOnly}>
+                                {label(key)} text
+                              </label>
+                              <textarea
+                                id={`edit-${key}`}
+                                className={styles.textarea}
+                                style={isBold(rt, key) ? { fontWeight: 700 } : undefined}
+                                value={editText}
+                                onChange={(e) => setEditText(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                                    e.preventDefault();
+                                    if (editText !== s.text) void saveEdit(s);
+                                  }
+                                }}
+                                autoFocus
+                              />
+                              <div className={styles.editActions}>
+                                <button type="button" className={styles.textButton} onClick={() => setEditing(null)}>
+                                  Cancel
+                                </button>
+                                <button type="button" className={`${styles.button} ${styles.buttonSmall}`} disabled={busy === `edit-${s.id}` || editText === s.text} onClick={() => saveEdit(s)}>
+                                  {busy === `edit-${s.id}` ? "Saving…" : "Save"}
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <SectionText
+                              section={s}
+                              reportType={rt}
+                              currentId={currentId}
+                              onSelect={(id) => setCurrentId(currentId === id ? null : id)}
+                              onEdit={() => startEdit(s)}
+                              renderCard={(g) => suggestionCard({ kind: "suggestion", id: g.id, section: s, suggestion: g })}
+                              onDismissStale={(g) => respond(s, g, "reject")}
+                              busyId={busy}
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              );
+            })}
+          </div>
+        </main>
+
+        <aside className={styles.reviewCol} aria-label="Suggestions and issues">
+          <div className={styles.topBar}>
+            <span className={styles.labName}>Review</span>
+            <button type="button" className={styles.textButton} onClick={() => setHelpOpen(true)}>
+              Shortcuts <kbd className={styles.kbd}>?</kbd>
+            </button>
+          </div>
+          <h2 className={styles.largeTitle} style={{ fontSize: 28 }}>
+            {items.length ? `${items.length} to check` : "All clear"}
+          </h2>
+          <p className={styles.hint} style={{ margin: "0 4px 12px" }}>
+            <kbd className={styles.kbd}>J</kbd> / <kbd className={styles.kbd}>K</kbd> next / previous ·{" "}
+            <kbd className={styles.kbd}>Tab</kbd> accept · <kbd className={styles.kbd}>Esc</kbd> keep as said
+          </p>
+          {items.length === 0 && <p className={styles.empty}>No suggestions, issues or Not placed text.</p>}
+          {items.map((it) => {
+            const isCurrent = it.id === currentId;
+            const title =
+              it.kind === "unplaced"
+                ? `Not placed: “${it.item.text.slice(0, 60)}${it.item.text.length > 60 ? "…" : ""}”`
+                : it.kind === "issue"
+                  ? `${label(it.section.section_key)} needs review`
+                  : it.suggestion.kind === "placement"
+                    ? `Move to ${label(it.suggestion.target_section ?? "")}? “${it.suggestion.current_text.slice(0, 40)}${it.suggestion.current_text.length > 40 ? "…" : ""}”`
+                    : it.suggestion.kind === "template_blank"
+                      ? `${label(it.section.section_key)}: fill in ${it.suggestion.current_text}`
+                      : `“${it.suggestion.current_text}” → “${it.suggestion.suggested_text}”?`;
+            return (
+              <div key={it.id}>
+                <button
+                  type="button"
+                  className={`${styles.reviewItem} ${isCurrent ? styles.reviewItemCurrent : ""}`}
+                  aria-current={isCurrent ? "true" : undefined}
+                  onClick={() => goTo(it)}
+                >
+                  {title}
+                  {it.kind === "suggestion" && <div className={styles.versionMeta}>{label(it.section.section_key)}</div>}
+                </button>
+                {isCurrent && it.kind === "suggestion" && <div style={{ margin: "4px 0 8px" }}>{suggestionCard(it)}</div>}
+                {isCurrent && it.kind === "issue" && (
+                  <div className={styles.issues} style={{ margin: "4px 0 8px" }}>
+                    <ul style={{ marginTop: 0 }}>
+                      {it.section.issues.map((i, n) => (
+                        <li key={n}>{i.message}</li>
+                      ))}
+                    </ul>
+                    {canReview && (
+                      <button type="button" className={styles.checkedButton} onClick={() => markChecked(it.section)}>
+                        I&apos;ve checked this
                       </button>
                     )}
                   </div>
-                </div>
-              ))}
-            </div>
-            <p className={styles.groupFooter}>Moved text goes through the same cleaning and checks as dictation.</p>
-          </section>
-        )}
-
-        {rt.groups.map((group) => {
-          const last = lastEdit(group.keys);
-          return (
-            <section key={group.title} aria-labelledby={`group-${group.title}`}>
-              <h2 id={`group-${group.title}`} className={styles.groupLabel}>
-                <span>{group.title}</span>
-                {last && <span className={styles.groupLabelNote}>{last}</span>}
-              </h2>
-              <div className={styles.group}>
-                {group.keys.map((key) => {
-                  const s = byKey.get(key);
-                  if (!s) return null;
-                  const isEditing = editing === key;
-                  return (
-                    <div key={key} className={styles.section}>
-                      <div className={styles.sectionHead}>
-                        <span className={styles.sectionLabel} id={`label-${key}`}>
-                          {label(key)}
-                        </span>
-                        <span className={styles.sectionActions}>
-                          {s.suggestions.length > 0 && !isEditing && (
-                            <span className={styles.amber} style={{ fontSize: 13, marginRight: 4 }}>
-                              {s.suggestions.length} to check
-                            </span>
-                          )}
-                          {!isEditing && (
-                            <button type="button" className={styles.textButton} style={{ fontSize: 15 }} onClick={() => startEdit(s)} aria-label={`Edit ${label(key)}`}>
-                              Edit
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className={styles.textButton}
-                            onClick={() => setRecording({ kind: "section", key })}
-                            aria-label={`Dictate ${label(key)}`}
-                          >
-                            <MicIcon size={20} />
-                          </button>
-                        </span>
-                      </div>
-
-                      {s.needs_review && (
-                        <div className={styles.issues} role="note">
-                          <div className={styles.issuesTitle}>Needs review</div>
-                          {s.issues.length > 0 ? (
-                            <ul>
-                              {s.issues.map((i, n) => (
-                                <li key={n}>
-                                  {i.message}
-                                  {i.detail?.length ? ` (${i.detail.join(", ")})` : ""}
-                                </li>
-                              ))}
-                            </ul>
-                          ) : (
-                            <p style={{ margin: "4px 0 0" }}>Please check this section.</p>
-                          )}
-                          {canReview ? (
-                            <button
-                              type="button"
-                              className={styles.checkedButton}
-                              disabled={busy === `review-${s.id}`}
-                              onClick={() => markChecked(s)}
-                            >
-                              I&apos;ve checked this
-                            </button>
-                          ) : (
-                            <p style={{ margin: "6px 0 0" }}>A doctor needs to check this.</p>
-                          )}
-                        </div>
-                      )}
-
-                      {isEditing ? (
-                        <div>
-                          <label htmlFor={`edit-${key}`} className={styles.srOnly}>
-                            {label(key)} text
-                          </label>
-                          <textarea
-                            id={`edit-${key}`}
-                            className={styles.textarea}
-                            style={isBold(rt, key) ? { fontWeight: 700 } : undefined}
-                            value={editText}
-                            onChange={(e) => setEditText(e.target.value)}
-                            autoFocus
-                          />
-                          <div className={styles.editActions}>
-                            <button type="button" className={styles.textButton} onClick={() => setEditing(null)}>
-                              Cancel
-                            </button>
-                            <button
-                              type="button"
-                              className={`${styles.button} ${styles.buttonSmall}`}
-                              disabled={busy === `edit-${s.id}` || editText === s.text}
-                              onClick={() => saveEdit(s)}
-                            >
-                              {busy === `edit-${s.id}` ? "Saving…" : "Save"}
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <SectionText
-                          section={s}
-                          reportType={rt}
-                          openId={openMark}
-                          onOpen={setOpenMark}
-                          onEdit={() => startEdit(s)}
-                          onRespond={(sugg, action, text) => respond(s, sugg, action, text)}
-                          busyId={busy}
-                        />
-                      )}
-                    </div>
-                  );
-                })}
+                )}
               </div>
-            </section>
-          );
-        })}
-      </main>
+            );
+          })}
+        </aside>
+      </div>
 
       <div className={styles.stickyBottom}>
         <div className={styles.stickyInner}>
-          <button
-            type="button"
-            className={`${styles.button} ${styles.buttonBlock}`}
-            disabled={!!approveBlocked}
-            aria-describedby="approve-reason"
-            onClick={() => setNotice("Email sending comes in Phase 5.")}
-          >
+          <button type="button" className={`${styles.button} ${styles.buttonBlock}`} disabled={!!approveBlocked} aria-describedby="approve-reason" onClick={approve}>
             Approve and email
           </button>
           <p id="approve-reason" className={styles.stickyReason}>
-            {approveBlocked ?? "Email sending comes in Phase 5."}
+            {approveBlocked ??
+              (suggestionCount > 0 ? `${suggestionCount} suggestion${suggestionCount === 1 ? "" : "s"} not reviewed.` : "Email sending comes in Phase 5.")}
           </p>
         </div>
       </div>
+
+      {approveAsk && (
+        <div className={styles.backdrop} style={{ alignItems: "center" }}>
+          <div className={styles.dialogCard} role="alertdialog" aria-modal="true" aria-labelledby="approve-ask-title">
+            <h2 id="approve-ask-title" className={styles.sheetTitle} style={{ textAlign: "left", marginBottom: 6 }}>
+              {suggestionCount} suggestion{suggestionCount === 1 ? "" : "s"} not reviewed
+            </h2>
+            <p className={styles.muted} style={{ margin: "0 0 16px", fontSize: 15 }}>
+              Review them, or keep everything exactly as it was said and continue.
+            </p>
+            <button
+              type="button"
+              className={`${styles.button} ${styles.buttonBlock}`}
+              autoFocus
+              onClick={() => {
+                setApproveAsk(false);
+                goTo(items.find((i) => i.kind === "suggestion") ?? null);
+              }}
+            >
+              Review
+            </button>
+            <button type="button" className={`${styles.textButton} ${styles.buttonBlock}`} style={{ width: "100%", marginTop: 6 }} disabled={busy === "keep-all"} onClick={keepAllAndApprove}>
+              {busy === "keep-all" ? "Keeping…" : "Keep all as said"}
+            </button>
+            <button type="button" className={`${styles.textButton} ${styles.buttonBlock}`} style={{ width: "100%" }} onClick={() => setApproveAsk(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
 
       {recording && (
         <RecordingSheet
@@ -503,11 +838,35 @@ export default function CaseView({
           biopsyNo={caseInfo.biopsy_no}
           showModeSwitch={recording.kind === "case" ? anyText : !!byKey.get(recording.key)?.text.trim()}
           defaultMode={recording.kind === "case" ? "append" : "replace"}
-          onCancel={() => setRecording(null)}
+          onCancel={() => {
+            setRecording(null);
+            setHolding(false);
+          }}
           onDone={onRecorded}
+          holdKeyName={holding ? keyLabel(holdKey) : null}
+          stopSignal={holding ? stopSignal : undefined}
+          onTooShort={() => {
+            setRecording(null);
+            setHolding(false);
+            setNotice(`Hold the ${keyLabel(holdKey)} down while you speak, then let go.`);
+          }}
         />
       )}
       {processing && <ProcessingSheet title={processing.title} subtitle={caseInfo.biopsy_no} splitting={processing.splitting} />}
+      {versionsFor && (
+        <VersionsSheet
+          sectionId={versionsFor.id}
+          sectionLabel={label(versionsFor.section_key)}
+          currentText={versionsFor.text}
+          memberNames={memberNames}
+          onClose={() => setVersionsFor(null)}
+          onRestored={() => {
+            setNotice(`Earlier version restored in ${label(versionsFor.section_key)}.`);
+            router.refresh();
+          }}
+        />
+      )}
+      {helpOpen && <ShortcutHelp holdKeyName={keyLabel(holdKey)} onClose={() => setHelpOpen(false)} />}
     </>
   );
 }
@@ -520,25 +879,27 @@ const KIND_TITLE: Record<Suggestion["kind"], string> = {
 };
 
 /**
- * Section text with suggestions underlined (and older-style flags). Tap an
- * underlined part to see the suggestion and accept, edit or reject it.
- * Suggestions never change the text until accepted.
+ * Section text with suggestions highlighted. Tap (or J/K to) a highlight to
+ * see it and accept or keep it as said. Suggestions never change the text
+ * until accepted.
  */
 function SectionText({
   section,
   reportType,
-  openId,
-  onOpen,
+  currentId,
+  onSelect,
   onEdit,
-  onRespond,
+  renderCard,
+  onDismissStale,
   busyId,
 }: {
   section: CaseSection;
   reportType: ReportType;
-  openId: string | null;
-  onOpen: (id: string | null) => void;
+  currentId: string | null;
+  onSelect: (id: string) => void;
   onEdit: () => void;
-  onRespond: (s: Suggestion, action: "accept" | "reject", text?: string) => void;
+  renderCard: (s: Suggestion) => React.ReactNode;
+  onDismissStale: (s: Suggestion) => void;
   busyId: string | null;
 }) {
   const { text, flags, section_key } = section;
@@ -552,7 +913,6 @@ function SectionText({
     );
   }
 
-  // Where each suggestion is now; those whose words were edited away are listed separately.
   type Mark = { start: number; end: number; id: string; suggestion?: Suggestion; flag?: { text: string; reason: string } };
   const marks: Mark[] = [];
   const stale: Suggestion[] = [];
@@ -566,7 +926,7 @@ function SectionText({
     if (!f.text) return;
     const at = text.indexOf(f.text);
     const end = at + f.text.length;
-    if (at >= 0 && !marks.some((m) => at < m.end && end > m.start)) marks.push({ start: at, end, id: `flag-${i}`, flag: f });
+    if (at >= 0 && !marks.some((m) => at < m.end && end > m.start)) marks.push({ start: at, end, id: `flag-${section.id}-${i}`, flag: f });
   });
   marks.sort((a, b) => a.start - b.start);
 
@@ -577,14 +937,15 @@ function SectionText({
     parts.push(
       <button
         key={m.id}
+        id={`mark-${m.id}`}
         type="button"
-        className={styles.flagged}
-        aria-expanded={openId === m.id}
+        className={`${styles.flagged} ${currentId === m.id ? styles.currentMark : ""}`}
+        aria-expanded={currentId === m.id}
         aria-controls={`sugg-${section_key}`}
-        aria-label={`${text.slice(m.start, m.end)} — ${m.suggestion ? KIND_TITLE[m.suggestion.kind].toLowerCase() : "flagged"}, tap for details`}
+        aria-label={`${text.slice(m.start, m.end)}: ${m.suggestion ? KIND_TITLE[m.suggestion.kind].toLowerCase() : "flagged"}, tap for details`}
         onClick={(e) => {
           e.stopPropagation();
-          onOpen(openId === m.id ? null : m.id);
+          onSelect(m.id);
         }}
       >
         {text.slice(m.start, m.end)}
@@ -594,7 +955,7 @@ function SectionText({
   }
   if (pos < text.length) parts.push(<Fragment key={`t${pos}`}>{text.slice(pos)}</Fragment>);
 
-  const open = marks.find((m) => m.id === openId);
+  const open = marks.find((m) => m.id === currentId);
 
   return (
     <>
@@ -603,15 +964,7 @@ function SectionText({
         {parts}
       </p>
       <div id={`sugg-${section_key}`} aria-live="polite">
-        {open?.suggestion && (
-          <SuggestionCard
-            key={open.suggestion.id}
-            suggestion={open.suggestion}
-            reportType={reportType}
-            busy={busyId === open.suggestion.id}
-            onRespond={onRespond}
-          />
-        )}
+        {open?.suggestion && renderCard(open.suggestion)}
         {open?.flag && (
           <p className={styles.flagNote}>
             “{open.flag.text}”: {open.flag.reason}
@@ -621,7 +974,7 @@ function SectionText({
       {stale.map((s) => (
         <div key={s.id} className={styles.flagNote}>
           “{s.current_text}” → “{s.suggested_text || "…"}”: the text was edited since, so this can&apos;t be applied.{" "}
-          <button type="button" className={styles.textButton} disabled={busyId === s.id} onClick={() => onRespond(s, "reject")}>
+          <button type="button" className={styles.textButton} disabled={busyId === s.id} onClick={() => onDismissStale(s)}>
             Dismiss
           </button>
         </div>
@@ -634,69 +987,91 @@ function SuggestionCard({
   suggestion: s,
   reportType,
   busy,
+  options,
   onRespond,
 }: {
   suggestion: Suggestion;
   reportType: ReportType;
   busy: boolean;
+  /** For a template blank: values this lab used before. */
+  options: string[];
   onRespond: (s: Suggestion, action: "accept" | "reject", text?: string) => void;
 }) {
+  const isWord = s.kind === "possible_mishearing" || s.kind === "term";
   const [editing, setEditing] = useState(s.kind === "template_blank");
   const [value, setValue] = useState(s.suggested_text);
-  const inputId = `sugg-input-${s.id}`;
+  const inputId = s.kind === "template_blank" ? `blank-input-${s.id}` : `sugg-input-${s.id}`;
 
   return (
     <div className={styles.flagNote} role="group" aria-label={KIND_TITLE[s.kind]}>
-      <div style={{ fontWeight: 600 }}>{KIND_TITLE[s.kind]}</div>
-      {s.kind === "placement" ? (
-        <p style={{ margin: "4px 0 0" }}>{s.reason}</p>
-      ) : s.kind === "template_blank" ? (
-        <p style={{ margin: "4px 0 0" }}>{s.reason}.</p>
-      ) : (
-        <p style={{ margin: "4px 0 0" }}>
-          “{s.current_text}” → <strong>“{s.suggested_text}”</strong>. {s.reason}
-        </p>
+      <div style={{ fontSize: 16, fontWeight: 600 }}>
+        {s.kind === "placement" ? (
+          <>Move to {sectionLabel(reportType, s.target_section ?? "")}?</>
+        ) : s.kind === "template_blank" ? (
+          <>Fill in {s.current_text}</>
+        ) : (
+          <>
+            {s.current_text} → {s.suggested_text}?
+          </>
+        )}
+      </div>
+      <p style={{ margin: "2px 0 0", fontSize: 14 }}>{s.reason}</p>
+
+      {s.kind === "template_blank" && options.length > 0 && (
+        <div className={styles.chips} role="group" aria-label="Values used before">
+          {options.map((o) => (
+            <button key={o} type="button" className={styles.chip} disabled={busy} onClick={() => onRespond(s, "accept", o)}>
+              {o}
+            </button>
+          ))}
+        </div>
       )}
 
       {editing && (
-        <div style={{ marginTop: 8 }}>
+        <form
+          style={{ marginTop: 8 }}
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (value.trim()) onRespond(s, "accept", value.trim());
+          }}
+        >
           <label htmlFor={inputId} className={styles.srOnly}>
-            {s.kind === "template_blank" ? s.reason : "Replace with"}
+            {s.kind === "template_blank" ? `Value for ${s.current_text}` : "Replace with"}
           </label>
           <input
             id={inputId}
             className={styles.fieldBlockInput}
             value={value}
             onChange={(e) => setValue(e.target.value)}
-            placeholder={s.kind === "template_blank" ? s.reason : undefined}
-            autoFocus
+            placeholder={s.kind === "template_blank" ? "Type the value" : undefined}
+            autoFocus={s.kind !== "template_blank"}
           />
-        </div>
+        </form>
       )}
 
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 8 }}>
-        {s.kind === "placement" ? (
-          <button type="button" className={`${styles.button} ${styles.buttonSmall}`} disabled={busy} onClick={() => onRespond(s, "accept")}>
-            Move to {sectionLabel(reportType, s.target_section ?? "")}
-          </button>
-        ) : (
-          <button
-            type="button"
-            className={`${styles.button} ${styles.buttonSmall}`}
-            disabled={busy || (editing && !value.trim())}
-            onClick={() => onRespond(s, "accept", editing ? value.trim() : undefined)}
-          >
-            {s.kind === "template_blank" ? "Fill in" : editing ? "Use this" : "Accept"}
-          </button>
-        )}
-        {(s.kind === "possible_mishearing" || s.kind === "term") && !editing && (
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 8, alignItems: "center" }}>
+        <button
+          type="button"
+          className={`${styles.button} ${styles.buttonSmall}`}
+          disabled={busy || (editing && !value.trim())}
+          onClick={() => onRespond(s, "accept", editing ? value.trim() : undefined)}
+        >
+          {s.kind === "template_blank" ? "Fill in" : "Accept"}
+          <kbd className={`${styles.kbd} ${styles.desktopOnly}`} style={{ marginLeft: 6, color: "var(--label)" }}>
+            Tab
+          </kbd>
+        </button>
+        <button type="button" className={styles.textButton} disabled={busy} onClick={() => onRespond(s, "reject")}>
+          {s.kind === "placement" ? "Keep" : s.kind === "template_blank" ? "Not now" : "Keep as said"}
+          <kbd className={`${styles.kbd} ${styles.desktopOnly}`} style={{ marginLeft: 6 }}>
+            Esc
+          </kbd>
+        </button>
+        {isWord && !editing && (
           <button type="button" className={styles.textButton} disabled={busy} onClick={() => setEditing(true)}>
             Edit
           </button>
         )}
-        <button type="button" className={styles.textButton} disabled={busy} onClick={() => onRespond(s, "reject")}>
-          {s.kind === "placement" ? "Keep here" : s.kind === "template_blank" ? "Not now" : "Keep as heard"}
-        </button>
       </div>
     </div>
   );

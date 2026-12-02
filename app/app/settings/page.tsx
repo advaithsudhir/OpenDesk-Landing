@@ -9,6 +9,10 @@ export default async function SettingsPage() {
   const { supabase, user, lab, role } = await getAppContext();
   if (!lab) return <NoLab />;
 
+  // Words added automatically (and not removed since), with the date.
+  const { data: learnedRows } = await supabase.from("glossary_learning").select("*").eq("lab_id", lab.id).is("removed_at", null);
+  const learned = Object.fromEntries((learnedRows ?? []).map((r) => [r.term_key as string, r.added_at as string]));
+
   const { data: members } = await supabase
     .from("lab_members")
     .select("user_id, full_name, role")
@@ -34,6 +38,7 @@ export default async function SettingsPage() {
         isAdmin={role === "admin"}
         canEditGlossary={canEditContent(role)}
         email={user.email ?? null}
+        learned={learned}
       />
       <TabBar active="settings" />
     </>

@@ -79,5 +79,18 @@ export async function addGlossaryTerm(term: string): Promise<ActionResult> {
 }
 
 export async function removeGlossaryTerm(term: string): Promise<ActionResult> {
-  return changeGlossary((terms) => terms.filter((t) => t !== term));
+  const result = await changeGlossary((terms) => terms.filter((t) => t !== term));
+  if (result.error) return result;
+  // If it was added automatically, remember the removal so it's never re-added.
+  const { supabase, lab } = await getAppContext();
+  if (lab) {
+    const { error } = await supabase
+      .from("glossary_learning")
+      .update({ removed_at: new Date().toISOString() })
+      .eq("lab_id", lab.id)
+      .eq("term_key", term.trim().toLowerCase())
+      .is("removed_at", null);
+    if (error) console.error("glossary learning: marking removal failed", { code: error.code });
+  }
+  return result;
 }

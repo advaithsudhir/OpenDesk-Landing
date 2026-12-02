@@ -7,19 +7,23 @@
 --
 -- The old inventory schema lives in supabase/archive-inventory/ and is not
 -- part of this project.
+--
+-- Safe to re-run: every statement checks before it creates, adds or drops.
+-- If you re-run an older migration, re-run every later one after it, in
+-- order, so the newest version of each function and policy wins.
 
 -- ---------------------------------------------------------------------------
 -- 1. Tables
 -- ---------------------------------------------------------------------------
 
 -- One row per signed-up user, created automatically by handle_new_user below.
-create table public.profiles (
+create table if not exists public.profiles (
   id uuid primary key references auth.users (id) on delete cascade,
   full_name text,
   created_at timestamptz default now()
 );
 
-create table public.labs (
+create table if not exists public.labs (
   id uuid primary key default gen_random_uuid(),
   name text not null,
   report_email text not null,                 -- where approved reports are emailed
@@ -27,7 +31,7 @@ create table public.labs (
   created_at timestamptz default now()
 );
 
-create table public.lab_members (
+create table if not exists public.lab_members (
   lab_id uuid references public.labs (id) on delete cascade,
   user_id uuid references auth.users (id) on delete cascade,
   role text not null check (role in ('doctor', 'staff', 'admin')),
@@ -35,7 +39,7 @@ create table public.lab_members (
   primary key (lab_id, user_id)
 );
 
-create table public.cases (
+create table if not exists public.cases (
   id uuid primary key default gen_random_uuid(),
   lab_id uuid not null references public.labs (id) on delete cascade,
   biopsy_no text not null,
@@ -52,7 +56,7 @@ create table public.cases (
   unique (lab_id, biopsy_no)
 );
 
-create table public.case_sections (
+create table if not exists public.case_sections (
   id uuid primary key default gen_random_uuid(),
   case_id uuid not null references public.cases (id) on delete cascade,
   section_key text not null check (section_key in (
@@ -69,7 +73,7 @@ create table public.case_sections (
   unique (case_id, section_key)
 );
 
-create table public.section_history (
+create table if not exists public.section_history (
   id uuid primary key default gen_random_uuid(),
   section_id uuid not null references public.case_sections (id) on delete cascade,
   source text not null check (source in ('dictation', 'manual_edit')),
@@ -80,7 +84,7 @@ create table public.section_history (
   created_at timestamptz default now()
 );
 
-create table public.email_log (
+create table if not exists public.email_log (
   id uuid primary key default gen_random_uuid(),
   case_id uuid not null references public.cases (id) on delete cascade,
   sent_to text not null,
@@ -91,12 +95,12 @@ create table public.email_log (
 
 -- Case list, newest first, per lab. (Lookup by (lab_id, biopsy_no) is
 -- already covered by the index behind its unique constraint.)
-create index cases_lab_id_created_at_idx on public.cases (lab_id, created_at desc);
+create index if not exists cases_lab_id_created_at_idx on public.cases (lab_id, created_at desc);
 
 -- Lookups the policies below do on every query.
-create index lab_members_user_id_idx on public.lab_members (user_id);
-create index section_history_section_id_idx on public.section_history (section_id);
-create index email_log_case_id_idx on public.email_log (case_id);
+create index if not exists lab_members_user_id_idx on public.lab_members (user_id);
+create index if not exists section_history_section_id_idx on public.section_history (section_id);
+create index if not exists email_log_case_id_idx on public.email_log (case_id);
 
 -- ---------------------------------------------------------------------------
 -- 2. Helper functions for the policies
@@ -106,7 +110,7 @@ create index email_log_case_id_idx on public.email_log (case_id);
 -- lab_members directly would recurse forever).
 -- ---------------------------------------------------------------------------
 
-create function public.is_lab_member(p_lab_id uuid)
+create or replace function public.is_lab_member(p_lab_id uuid)
 returns boolean
 language sql
 stable
@@ -119,7 +123,7 @@ as $$
   );
 $$;
 
-create function public.lab_role(p_lab_id uuid)
+create or replace function public.lab_role(p_lab_id uuid)
 returns text
 language sql
 stable
@@ -130,7 +134,7 @@ as $$
   where lab_id = p_lab_id and user_id = auth.uid();
 $$;
 
-create function public.is_case_member(p_case_id uuid)
+create or replace function public.is_case_member(p_case_id uuid)
 returns boolean
 language sql
 stable
@@ -147,7 +151,7 @@ $$;
 
 -- Can the current user change this case's sections? Any member while the
 -- case is not 'sent'; only doctors and admins once it is.
-create function public.can_edit_case_sections(p_case_id uuid)
+create or replace function public.can_edit_case_sections(p_case_id uuid)
 returns boolean
 language sql
 stable
@@ -164,7 +168,7 @@ as $$
   );
 $$;
 
-create function public.is_section_member(p_section_id uuid)
+create or replace function public.is_section_member(p_section_id uuid)
 returns boolean
 language sql
 stable
@@ -197,10 +201,12 @@ alter table public.email_log enable row level security;
 
 -- profiles: each user reads and updates only their own row. Rows are
 -- created by the handle_new_user trigger, never directly.
+drop policy if exists "Users can view own profile" on public.profiles;
 create policy "Users can view own profile"
   on public.profiles for select to authenticated
   using (id = auth.uid());
 
+drop policy if exists "Users can update own profile" on public.profiles;
 create policy "Users can update own profile"
   on public.profiles for update to authenticated
   using (id = auth.uid())
@@ -209,10 +215,12 @@ create policy "Users can update own profile"
 -- labs: members read and update their own lab (report_email is further
 -- restricted to admins by the labs_report_email_admin_only trigger below).
 -- New labs are created by the seed script / server, never from the browser.
+drop policy if exists "Members can view their lab" on public.labs;
 create policy "Members can view their lab"
   on public.labs for select to authenticated
   using (public.is_lab_member(id));
 
+drop policy if exists "Members can update their lab" on public.labs;
 create policy "Members can update their lab"
   on public.labs for update to authenticated
   using (public.is_lab_member(id))
@@ -220,19 +228,23 @@ create policy "Members can update their lab"
 
 -- lab_members: everyone in a lab sees who else is in it; only admins add,
 -- change or remove members (otherwise staff could make themselves doctors).
+drop policy if exists "Members can view their lab's members" on public.lab_members;
 create policy "Members can view their lab's members"
   on public.lab_members for select to authenticated
   using (public.is_lab_member(lab_id));
 
+drop policy if exists "Admins can add members" on public.lab_members;
 create policy "Admins can add members"
   on public.lab_members for insert to authenticated
   with check (public.lab_role(lab_id) = 'admin');
 
+drop policy if exists "Admins can change members" on public.lab_members;
 create policy "Admins can change members"
   on public.lab_members for update to authenticated
   using (public.lab_role(lab_id) = 'admin')
   with check (public.lab_role(lab_id) = 'admin');
 
+drop policy if exists "Admins can remove members" on public.lab_members;
 create policy "Admins can remove members"
   on public.lab_members for delete to authenticated
   using (public.lab_role(lab_id) = 'admin');
@@ -242,10 +254,12 @@ create policy "Admins can remove members"
 -- only a doctor or admin can change it at all (so staff can't move it
 -- back). No delete policy: a case's sections, history and email log hang
 -- off it, so deleting it would wipe the audit trail.
+drop policy if exists "Members can view their lab's cases" on public.cases;
 create policy "Members can view their lab's cases"
   on public.cases for select to authenticated
   using (public.is_lab_member(lab_id));
 
+drop policy if exists "Members can create cases" on public.cases;
 create policy "Members can create cases"
   on public.cases for insert to authenticated
   with check (
@@ -253,6 +267,7 @@ create policy "Members can create cases"
     and (status <> 'sent' or public.lab_role(lab_id) in ('doctor', 'admin'))
   );
 
+drop policy if exists "Members can edit cases; only doctors and admins can mark sent" on public.cases;
 create policy "Members can edit cases; only doctors and admins can mark sent"
   on public.cases for update to authenticated
   using (
@@ -267,14 +282,17 @@ create policy "Members can edit cases; only doctors and admins can mark sent"
 -- case_sections: members read their lab's sections, and create and edit
 -- them while the case isn't 'sent'; after that only doctors and admins can.
 -- No delete policy, for the same audit-trail reason.
+drop policy if exists "Members can view sections" on public.case_sections;
 create policy "Members can view sections"
   on public.case_sections for select to authenticated
   using (public.is_case_member(case_id));
 
+drop policy if exists "Members can create sections; only doctors and admins once sent" on public.case_sections;
 create policy "Members can create sections; only doctors and admins once sent"
   on public.case_sections for insert to authenticated
   with check (public.can_edit_case_sections(case_id));
 
+drop policy if exists "Members can edit sections; only doctors and admins once sent" on public.case_sections;
 create policy "Members can edit sections; only doctors and admins once sent"
   on public.case_sections for update to authenticated
   using (public.can_edit_case_sections(case_id))
@@ -282,20 +300,24 @@ create policy "Members can edit sections; only doctors and admins once sent"
 
 -- section_history: append-only. Members read their lab's history and add
 -- entries in their own name. No update or delete policy.
+drop policy if exists "Members can view section history" on public.section_history;
 create policy "Members can view section history"
   on public.section_history for select to authenticated
   using (public.is_section_member(section_id));
 
+drop policy if exists "Members can add section history as themselves" on public.section_history;
 create policy "Members can add section history as themselves"
   on public.section_history for insert to authenticated
   with check (public.is_section_member(section_id) and edited_by = auth.uid());
 
 -- email_log: append-only. Members read their lab's log and add entries in
 -- their own name. No update or delete policy.
+drop policy if exists "Members can view the email log" on public.email_log;
 create policy "Members can view the email log"
   on public.email_log for select to authenticated
   using (public.is_case_member(case_id));
 
+drop policy if exists "Members can add to the email log as themselves" on public.email_log;
 create policy "Members can add to the email log as themselves"
   on public.email_log for insert to authenticated
   with check (public.is_case_member(case_id) and sent_by = auth.uid());
@@ -310,7 +332,7 @@ create policy "Members can add to the email log as themselves"
 -- can no longer be deleted at all.
 -- ---------------------------------------------------------------------------
 
-create function public.forbid_audit_change()
+create or replace function public.forbid_audit_change()
 returns trigger
 language plpgsql
 as $$
@@ -319,10 +341,12 @@ begin
 end;
 $$;
 
+drop trigger if exists section_history_append_only on public.section_history;
 create trigger section_history_append_only
   before update or delete on public.section_history
   for each row execute function public.forbid_audit_change();
 
+drop trigger if exists email_log_append_only on public.email_log;
 create trigger email_log_append_only
   before update or delete on public.email_log
   for each row execute function public.forbid_audit_change();
@@ -337,7 +361,7 @@ create trigger email_log_append_only
 -- the editor could otherwise change on the case row.
 -- ---------------------------------------------------------------------------
 
-create function public.touch_case_updated_at()
+create or replace function public.touch_case_updated_at()
 returns trigger
 language plpgsql
 security definer
@@ -362,6 +386,7 @@ begin
 end;
 $$;
 
+drop trigger if exists case_sections_touch_case on public.case_sections;
 create trigger case_sections_touch_case
   after insert or update or delete on public.case_sections
   for each row execute function public.touch_case_updated_at();
@@ -370,7 +395,7 @@ create trigger case_sections_touch_case
 -- 6. Every new case gets its 5 empty sections
 -- ---------------------------------------------------------------------------
 
-create function public.create_case_sections()
+create or replace function public.create_case_sections()
 returns trigger
 language plpgsql
 security definer
@@ -386,6 +411,7 @@ begin
 end;
 $$;
 
+drop trigger if exists cases_create_sections on public.cases;
 create trigger cases_create_sections
   after insert on public.cases
   for each row execute function public.create_case_sections();
@@ -398,7 +424,7 @@ create trigger cases_create_sections
 -- SQL Editor) are allowed through.
 -- ---------------------------------------------------------------------------
 
-create function public.guard_report_email()
+create or replace function public.guard_report_email()
 returns trigger
 language plpgsql
 security definer
@@ -414,6 +440,7 @@ begin
 end;
 $$;
 
+drop trigger if exists labs_report_email_admin_only on public.labs;
 create trigger labs_report_email_admin_only
   before update on public.labs
   for each row execute function public.guard_report_email();
@@ -422,7 +449,7 @@ create trigger labs_report_email_admin_only
 -- 8. Create a profile for every new sign-up
 -- ---------------------------------------------------------------------------
 
-create function public.handle_new_user()
+create or replace function public.handle_new_user()
 returns trigger
 language plpgsql
 security definer
@@ -435,6 +462,7 @@ begin
 end;
 $$;
 
+drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
   after insert on auth.users
   for each row execute procedure public.handle_new_user();
