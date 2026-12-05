@@ -12,7 +12,8 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-export default async function LoginPage() {
+export default async function LoginPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
+  const { error: linkError } = await searchParams;
   const supabase = await createClient();
   const {
     data: { user },
@@ -74,7 +75,7 @@ export default async function LoginPage() {
               Sign in to your lab&apos;s OpenDesk account.
             </p>
 
-            <LoginForm />
+            <LoginForm linkFailed={linkError === "link"} />
           </div>
 
           <div style={{ textAlign: "center", marginTop: 24 }}>

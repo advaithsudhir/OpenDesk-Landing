@@ -118,7 +118,8 @@ async function assemblyai(audio: Uint8Array, terms: string[]) {
   const { id } = (await created.json()) as { id: string };
 
   try {
-    const deadline = Date.now() + 240_000;
+    // Leaves time for the AI steps within the route's 300 s limit on Vercel.
+    const deadline = Date.now() + 150_000;
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 1500));
       const poll = await fetch(`${ASSEMBLYAI}/transcript/${id}`, { headers: auth });

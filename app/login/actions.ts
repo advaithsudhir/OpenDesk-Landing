@@ -2,6 +2,7 @@
 
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { currentSiteUrl } from "@/lib/supabase/siteUrl";
 
 export type LoginState = { error: string | null };
 
@@ -38,4 +39,30 @@ export async function login(
   }
 
   redirect("/app");
+}
+
+export type LinkState = { error: string | null; sent: boolean };
+
+/**
+ * Emails a sign-in link (magic link). The link points back to the site
+ * this page was opened on, so it works on production, Vercel previews and
+ * localhost alike. Only existing users: no sign-ups from here. The answer
+ * is the same whether or not the email belongs to a user.
+ */
+export async function sendSignInLink(_prev: LinkState, formData: FormData): Promise<LinkState> {
+  const email = String(formData.get("email") || "").trim();
+  if (!email) return { error: "Enter your email first.", sent: false };
+
+  const site = await currentSiteUrl();
+  const supabase = await createClient();
+  const { error } = await supabase.auth.signInWithOtp({
+    email,
+    options: { shouldCreateUser: false, emailRedirectTo: `${site}/auth/callback?next=/app` },
+  });
+  if (error) {
+    if (error.status === 429) return { error: "Too many links requested. Please wait a minute and try again.", sent: false };
+    // "User not found" and similar: don't reveal whether the address has an account.
+    console.error("login: sign-in link failed", { status: error.status, code: error.code });
+  }
+  return { error: null, sent: true };
 }
