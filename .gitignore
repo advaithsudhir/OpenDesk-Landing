@@ -37,3 +37,7 @@ Opendesk_Landing_Page.html.html
 
 # Local HTTPS certificates made by `npm run dev:phone`
 certificates/
+
+.vercel
+.env*
+!.env.example
