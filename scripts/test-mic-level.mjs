@@ -6,7 +6,8 @@
 //   - unlockAudio() in the tap → the bar follows the voice: high while
 //     speaking, low in the pauses, from the SAME stream MediaRecorder records;
 //   - a quiet voice still moves the bar clearly (the old rms × 4 hardly did);
-//   - silence → flat bar and "can't hear you" after 3 s.
+//   - silence from the start → flat bar and "can't hear you" after 4 s;
+//     speech then a long pause → never "can't hear you".
 // (Chrome lets audio start once the page uses the microphone, so it can't
 // imitate iPhone Safari, which needs the tap itself: the app unlocks audio
 // in the tap, with a "Tap to show the sound level" fallback.)
@@ -51,6 +52,8 @@ function wav(file, seconds, amp) {
 const speech = wav(join(dir, "speech.wav"), 12, (t) => (t % 1.2 < 0.6 ? 0.15 : 0));
 // A quiet voice (about −35 dB), e.g. phone held away.
 const quiet = wav(join(dir, "quiet.wav"), 12, (t) => (t % 1.2 < 0.6 ? 0.03 : 0));
+// One second of speech, then quiet (a long pause while dictating).
+const speechThenPause = wav(join(dir, "pause.wav"), 12, (t) => (t < 1 ? 0.15 : 0));
 const silence = wav(join(dir, "silence.wav"), 12, () => 0);
 
 const bundle = (
@@ -115,7 +118,7 @@ async function recordAndSample(page, tap, { unlockInTap, ms = 4000, noTap = fals
         recorder.ondataavailable = (e) => (bytes += e.data.size);
         recorder.start(250);
         const meter = MicLevel.createMeter(stream);
-        const watch = new MicLevel.SilenceWatch(3000, performance.now());
+        const watch = new MicLevel.NoSoundWatch(4000, performance.now());
         return { stream, recorder, meter, watch, get bytes() { return bytes; } };
       })();
     };
@@ -177,12 +180,19 @@ for (const device of [null, "Pixel 7"]) {
       assert.equal(r.quietAt, null, "a quiet voice isn't \"can't hear you\"");
     }));
 
-  await test("silence: flat bar, and 'can't hear you' after 3 seconds", () =>
+  await test("speech, then a long pause: never 'can't hear you'", () =>
+    withBrowser(speechThenPause, device, async (page, tap) => {
+      const r = await recordAndSample(page, tap, { unlockInTap: true, ms: 7000 });
+      assert.ok(r.high > 0.5, "the speech was heard");
+      assert.equal(r.quietAt, null);
+    }));
+
+  await test("silence from the start: flat bar, and 'can't hear you' after 4 seconds", () =>
     withBrowser(silence, device, async (page, tap) => {
-      const r = await recordAndSample(page, tap, { unlockInTap: true, ms: 4000 });
+      const r = await recordAndSample(page, tap, { unlockInTap: true, ms: 5000 });
       assert.equal(r.state, "running");
       assert.ok(r.high < 0.05, `flat (${r.high.toFixed(2)})`);
-      assert.ok(r.quietAt !== null && r.quietAt >= 2900 && r.quietAt < 3600, `warned at ${Math.round(r.quietAt)} ms`);
+      assert.ok(r.quietAt !== null && r.quietAt >= 3900 && r.quietAt < 4600, `warned at ${Math.round(r.quietAt)} ms`);
     }));
 }
 

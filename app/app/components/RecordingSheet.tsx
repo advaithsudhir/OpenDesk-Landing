@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import styles from "../ui.module.css";
 import Sheet from "./Sheet";
-import { createMeter, SilenceWatch, unlockAudio, type Meter } from "@/lib/app/micLevel";
+import { createMeter, NoSoundWatch, unlockAudio, type Meter } from "@/lib/app/micLevel";
 
 export type Mode = "replace" | "append";
 
@@ -67,8 +67,8 @@ export default function RecordingSheet({
   // Level bar: drawn straight into the DOM each frame (no re-render).
   const fillRef = useRef<HTMLDivElement | null>(null);
   const meterRef = useRef<Meter | null>(null);
-  const watchRef = useRef(new SilenceWatch(3000));
-  /** No sound for 3 s while recording. */
+  const watchRef = useRef(new NoSoundWatch(4000));
+  /** Nothing at all heard in the first 4 s of recording. */
   const [quiet, setQuiet] = useState(false);
   /** The level can't be read until a tap starts audio (some phones). */
   const [needsTap, setNeedsTap] = useState(false);
@@ -153,10 +153,10 @@ export default function RecordingSheet({
       setPhase("recording");
 
       // Live sound level of the stream being recorded, so the doctor can see
-      // it's hearing them (and is warned if it hears nothing for 3 s).
+      // it's hearing them (warned only if it has heard nothing at all yet).
       const meter = createMeter(stream);
       meterRef.current = meter;
-      watchRef.current.reset(performance.now());
+      watchRef.current = new NoSoundWatch(4000, performance.now());
       let shown = 0;
       let wasQuiet = false;
       let wasLocked = false;
@@ -170,7 +170,7 @@ export default function RecordingSheet({
           let isQuiet = false;
           if (level === null || !recording) {
             shown = 0;
-            watchRef.current.reset(now); // paused, or can't tell yet
+            watchRef.current.hold(now); // paused, or can't tell yet: doesn't count
           } else {
             // Rise at once, fall gently, so speech reads as a moving bar.
             shown = Math.max(level, shown * 0.88);
@@ -246,7 +246,6 @@ export default function RecordingSheet({
       setPhase("paused");
     } else if (r.state === "paused") {
       r.resume();
-      watchRef.current.reset(performance.now());
       c.startedAt = performance.now();
       c.running = true;
       setPhase("recording");

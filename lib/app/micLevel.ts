@@ -44,20 +44,28 @@ export function levelFromRms(rms: number): number {
 /** At or above this level the microphone is hearing something (≈ −45 dB). */
 export const HEARD_LEVEL = 0.3;
 
-/** Remembers when sound was last heard; says when it has been quiet for `quietMs`. */
-export class SilenceWatch {
-  private lastHeard: number;
-  constructor(private quietMs = 3000, now = 0) {
-    this.lastHeard = now;
+/**
+ * "Can't hear you": true only when NO sound at all has been heard since
+ * recording started, for `quietMs` of recording. Once anything has been
+ * heard it never fires again, so pauses while dictating don't trigger it.
+ */
+export class NoSoundWatch {
+  private since: number;
+  private heard = false;
+  constructor(private quietMs = 4000, now = 0) {
+    this.since = now;
   }
-  /** Call once per frame while recording. Returns true while it has been quiet too long. */
+  /** Call once per frame while recording. */
   update(level: number, now: number): boolean {
-    if (level >= HEARD_LEVEL) this.lastHeard = now;
-    return now - this.lastHeard >= this.quietMs;
+    if (level >= HEARD_LEVEL) this.heard = true;
+    return !this.heard && now - this.since >= this.quietMs;
   }
-  /** After a pause, or when recording starts: start counting again. */
-  reset(now: number) {
-    this.lastHeard = now;
+  /**
+   * While paused (or the level can't be read yet): the waiting time doesn't
+   * count. Nothing changes once sound has been heard.
+   */
+  hold(now: number) {
+    if (!this.heard) this.since = now;
   }
 }
 

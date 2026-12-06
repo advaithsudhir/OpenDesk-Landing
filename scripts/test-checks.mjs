@@ -18,7 +18,7 @@ import { aggregateEditRules, deidentify, diffEdits, findMishearings, formatExamp
 import { renderReview, REVIEW_PATH } from "./build-knowledge-review.mjs";
 import { BACKUP_MARK, transcribe } from "../lib/pipeline/stt.ts";
 import { loadLabContext } from "../lib/pipeline/server.ts";
-import { levelFromRms, SilenceWatch } from "../lib/app/micLevel.ts";
+import { levelFromRms, NoSoundWatch } from "../lib/app/micLevel.ts";
 import { applySuggestion, rebase, recheck, StaleSuggestionError } from "../lib/pipeline/suggestions.ts";
 
 const DAD_PATTERN = "^B\\d{3,5}/\\d{2}$";
@@ -569,15 +569,21 @@ test("decibel scale: silence 0, quiet voice clearly visible, normal speech high"
   assert.ok(levelFromRms(0.072) > 0.7, "normal speech");
   assert.equal(levelFromRms(1), 1);
 });
-test("'can't hear you' after 3 s of quiet; speaking or resuming starts the count again", () => {
-  const w = new SilenceWatch(3000, 0);
-  assert.equal(w.update(0, 2999), false);
-  assert.equal(w.update(0, 3000), true);
-  assert.equal(w.update(0.6, 3100), false, "speaking clears it");
-  assert.equal(w.update(0.1, 6000), false);
-  assert.equal(w.update(0.1, 6100), true);
-  w.reset(7000); // resumed after a pause
-  assert.equal(w.update(0, 9000), false);
+test("'can't hear you' only if nothing at all was heard in the first 4 s of recording", () => {
+  const w = new NoSoundWatch(4000, 0);
+  assert.equal(w.update(0, 3999), false);
+  assert.equal(w.update(0, 4000), true);
+  assert.equal(w.update(0.6, 4100), false, "speaking clears it");
+  assert.equal(w.update(0, 20000), false, "and a long pause afterwards never brings it back");
+  w.hold(30000); // paused and resumed
+  assert.equal(w.update(0, 60000), false);
+});
+test("paused time doesn't count towards the 4 s", () => {
+  const w = new NoSoundWatch(4000, 0);
+  assert.equal(w.update(0, 2000), false);
+  w.hold(10000); // paused from 2 s to 10 s
+  assert.equal(w.update(0, 13000), false);
+  assert.equal(w.update(0, 14000), true);
 });
 
 /* ------------------------------------------------------------------ */
