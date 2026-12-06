@@ -1,0 +1,944 @@
+/* OpenDesk public website: calm, clinical. Warm off-white, deep navy text,
+   one accent (#1F4E8C). The app (/app) has its own styles (ui.module.css). */
+
+.site {
+  --bg: #faf8f4;
+  --surface: #ffffff;
+  --navy: #0e1b33;
+  --text: #1b2638;
+  --muted: #535e6e;
+  --border: #e4dfd5;
+  --accent: #1f4e8c;
+  --accent-dark: #173c6d;
+  --accent-soft: #eaeff6;
+  --serif: var(--font-serif), Georgia, "Times New Roman", serif;
+  --sans: var(--font-inter), -apple-system, "Segoe UI", Roboto, sans-serif;
+
+  min-height: 100dvh;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 17px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+.site *,
+.site *::before,
+.site *::after {
+  box-sizing: border-box;
+}
+
+.site a {
+  color: inherit;
+}
+
+.site :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+.skip {
+  position: absolute;
+  left: 16px;
+  top: -60px;
+  z-index: 100;
+  padding: 10px 16px;
+  border-radius: 8px;
+  background: var(--navy);
+  color: #fff !important;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.skip:focus {
+  top: 12px;
+}
+
+.container {
+  width: 100%;
+  max-width: 1160px;
+  margin: 0 auto;
+  padding: 0 20px;
+}
+
+@media (min-width: 768px) {
+  .container {
+    padding: 0 32px;
+  }
+}
+
+/* ---------- Header ---------- */
+
+.header {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: rgba(250, 248, 244, 0.94);
+  -webkit-backdrop-filter: saturate(160%) blur(12px);
+  backdrop-filter: saturate(160%) blur(12px);
+  border-bottom: 1px solid var(--border);
+}
+
+.headerInner {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 68px;
+}
+
+.logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--navy) !important;
+  font-family: var(--serif);
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+}
+
+.logoMark {
+  display: inline-block;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--navy);
+  position: relative;
+  flex: none;
+}
+
+.logoMark::after {
+  content: "";
+  position: absolute;
+  inset: 7px;
+  border: 2.5px solid #fff;
+  border-radius: 50%;
+}
+
+.nav {
+  display: none;
+  gap: 28px;
+  margin-left: 24px;
+}
+
+.nav a {
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.nav a:hover {
+  color: var(--accent);
+}
+
+.headerActions {
+  display: flex;
+  gap: 10px;
+  margin-left: auto;
+}
+
+@media (min-width: 900px) {
+  .nav {
+    display: flex;
+  }
+}
+
+/* ---------- Buttons ---------- */
+
+.btn,
+.btnOutline,
+.btnLight {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: 10px;
+  font-family: var(--sans);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.btn {
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #fff !important;
+}
+
+.btn:hover {
+  background: var(--accent-dark);
+  border-color: var(--accent-dark);
+}
+
+.btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.btnOutline {
+  border: 1px solid #c9c3b6;
+  background: transparent;
+  color: var(--navy) !important;
+}
+
+.btnOutline:hover {
+  border-color: var(--navy);
+}
+
+.btnLight {
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: transparent;
+  color: #fff !important;
+}
+
+.btnLight:hover {
+  border-color: #fff;
+}
+
+.btnLarge {
+  min-height: 52px;
+  padding: 0 24px;
+  font-size: 16px;
+}
+
+.hideSmall {
+  display: none;
+}
+
+@media (min-width: 520px) {
+  .hideSmall {
+    display: inline-flex;
+  }
+}
+
+/* ---------- Type ---------- */
+
+.eyebrow {
+  margin: 0 0 12px;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.h1,
+.h2,
+.h3 {
+  margin: 0;
+  color: var(--navy);
+  font-family: var(--serif);
+  font-weight: 500;
+  letter-spacing: -0.015em;
+}
+
+.h1 {
+  font-size: clamp(38px, 6vw, 60px);
+  line-height: 1.08;
+}
+
+.h2 {
+  font-size: clamp(30px, 4vw, 42px);
+  line-height: 1.15;
+}
+
+.h3 {
+  font-size: 21px;
+  line-height: 1.3;
+}
+
+.lead {
+  margin: 20px 0 0;
+  max-width: 560px;
+  color: var(--muted);
+  font-size: 19px;
+  line-height: 1.6;
+}
+
+.sectionIntro {
+  max-width: 640px;
+  margin-bottom: 40px;
+}
+
+.sectionIntro p {
+  margin: 14px 0 0;
+  color: var(--muted);
+}
+
+/* ---------- Sections ---------- */
+
+.band {
+  padding: 72px 0;
+}
+
+.bandTight {
+  padding: 56px 0;
+}
+
+.bandWhite {
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+@media (min-width: 900px) {
+  .band {
+    padding: 104px 0;
+  }
+}
+
+/* ---------- Hero ---------- */
+
+.hero {
+  padding: 56px 0 72px;
+}
+
+.heroGrid {
+  display: grid;
+  gap: 48px;
+  align-items: center;
+}
+
+@media (min-width: 1000px) {
+  .hero {
+    padding: 80px 0 104px;
+  }
+  .heroGrid {
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+    gap: 64px;
+  }
+}
+
+.heroActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 32px;
+}
+
+.heroNote {
+  margin: 20px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+/* The case-screen mockup sits in a rounded "device" card. */
+.mockFrame {
+  position: relative;
+  max-width: 440px;
+  margin: 0 auto;
+  border: 1px solid var(--border);
+  border-radius: 28px;
+  padding: 10px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(14, 27, 51, 0.04), 0 24px 60px -28px rgba(14, 27, 51, 0.28);
+}
+
+.mockScreen {
+  overflow: hidden;
+  border-radius: 20px;
+  pointer-events: none;
+  user-select: none;
+}
+
+.mockCaption {
+  margin: 14px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+/* ---------- Cards and grids ---------- */
+
+.grid2,
+.grid3,
+.grid4 {
+  display: grid;
+  gap: 20px;
+}
+
+@media (min-width: 700px) {
+  .grid2,
+  .grid4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .grid3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1000px) {
+  .grid3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .grid4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.card {
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 24px;
+  background: var(--surface);
+}
+
+.bandWhite .card {
+  background: var(--bg);
+}
+
+.card p {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 16px;
+}
+
+.stepNum {
+  display: block;
+  margin-bottom: 14px;
+  color: var(--accent);
+  font-family: var(--serif);
+  font-size: 34px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* ---------- Problem list ---------- */
+
+.problemList {
+  display: grid;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+@media (min-width: 700px) {
+  .problemList {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.problemList li {
+  border-left: 3px solid var(--accent);
+  padding: 4px 0 4px 18px;
+}
+
+.problemList strong {
+  display: block;
+  color: var(--navy);
+  font-size: 17px;
+}
+
+.problemList span {
+  color: var(--muted);
+  font-size: 16px;
+}
+
+/* ---------- Safety ---------- */
+
+.safetyGrid {
+  display: grid;
+  gap: 40px;
+}
+
+@media (min-width: 1000px) {
+  .safetyGrid {
+    grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+    gap: 64px;
+  }
+}
+
+.checkList {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+}
+
+.checkList li {
+  display: flex;
+  gap: 14px;
+  padding: 18px 20px;
+}
+
+.checkList li + li {
+  border-top: 1px solid var(--border);
+}
+
+.checkList svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--accent);
+}
+
+.checkList strong {
+  display: block;
+  color: var(--navy);
+}
+
+.checkList span {
+  color: var(--muted);
+  font-size: 16px;
+}
+
+.textLink {
+  color: var(--accent) !important;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* ---------- Pricing ---------- */
+
+.price {
+  display: flex;
+  flex-direction: column;
+}
+
+.priceFeatured {
+  border: 2px solid var(--accent);
+}
+
+.priceName {
+  margin: 0;
+  color: var(--navy);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.priceAmount {
+  margin: 14px 0 0 !important;
+  color: var(--navy) !important;
+  font-family: var(--serif);
+  font-size: 40px !important;
+  line-height: 1.1;
+}
+
+.priceAmount small {
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 15px;
+}
+
+.priceCases {
+  margin: 8px 0 0 !important;
+  font-size: 16px !important;
+}
+
+.priceNotes {
+  display: grid;
+  gap: 8px;
+  margin: 28px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: 15px;
+}
+
+@media (min-width: 700px) {
+  .priceNotes {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.priceNotes li::before {
+  content: "— ";
+  color: var(--accent);
+}
+
+/* ---------- About ---------- */
+
+.about {
+  padding: 48px 0;
+  text-align: center;
+}
+
+.about p {
+  margin: 0 auto;
+  max-width: 640px;
+  color: var(--navy);
+  font-family: var(--serif);
+  font-size: 22px;
+  line-height: 1.5;
+}
+
+/* ---------- Demo / CTA ---------- */
+
+.cta {
+  padding: 72px 0;
+  background: var(--navy);
+  color: #e8ecf3;
+}
+
+@media (min-width: 900px) {
+  .cta {
+    padding: 104px 0;
+  }
+}
+
+.ctaGrid {
+  display: grid;
+  gap: 40px;
+}
+
+@media (min-width: 1000px) {
+  .ctaGrid {
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+    gap: 64px;
+    align-items: start;
+  }
+}
+
+.cta .h2 {
+  color: #fff;
+}
+
+.cta .eyebrow {
+  color: #a9c1e3;
+}
+
+.ctaText {
+  margin: 16px 0 0;
+  color: #c4cddb;
+}
+
+.form {
+  display: grid;
+  gap: 16px;
+  border-radius: 16px;
+  padding: 24px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+@media (min-width: 600px) {
+  .form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 32px;
+  }
+  .formFull {
+    grid-column: 1 / -1;
+  }
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--navy);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.input {
+  width: 100%;
+  min-height: 46px;
+  padding: 10px 12px;
+  border: 1px solid #cfc9bd;
+  border-radius: 10px;
+  background: #fff;
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 16px;
+}
+
+.input:focus {
+  border-color: var(--accent);
+  outline: 2px solid var(--accent-soft);
+  outline-offset: 0;
+}
+
+.honeypot {
+  position: absolute !important;
+  left: -10000px !important;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+.formError {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fdf0ee;
+  color: #9b2c1f;
+  font-size: 15px;
+}
+
+.formNote {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.thanks {
+  border-radius: 16px;
+  padding: 32px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.thanks .h3 {
+  margin-bottom: 8px;
+}
+
+/* ---------- Footer ---------- */
+
+.footer {
+  padding: 32px 0;
+  background: var(--navy);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  color: #aeb8c8;
+  font-size: 14px;
+}
+
+.footerInner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.footerLinks {
+  display: flex;
+  gap: 24px;
+}
+
+.footerLinks a {
+  color: #dfe5ee;
+  text-decoration: none;
+}
+
+.footerLinks a:hover {
+  text-decoration: underline;
+}
+
+/* ---------- Simple pages (privacy, login) ---------- */
+
+.prose {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 48px 20px 80px;
+}
+
+.prose h2 {
+  margin: 40px 0 10px;
+  color: var(--navy);
+  font-family: var(--serif);
+  font-size: 26px;
+  font-weight: 500;
+}
+
+.prose p,
+.prose li {
+  color: var(--text);
+  font-size: 17px;
+  line-height: 1.7;
+}
+
+.prose p {
+  margin: 0 0 14px;
+}
+
+.prose ul {
+  margin: 0 0 14px;
+  padding-left: 22px;
+}
+
+.prose li {
+  margin-bottom: 8px;
+}
+
+.prose a {
+  color: var(--accent);
+}
+
+.updated {
+  margin-top: 8px !important;
+  color: var(--muted) !important;
+  font-size: 15px !important;
+}
+
+.authWrap {
+  display: flex;
+  justify-content: center;
+  padding: 48px 20px 80px;
+}
+
+.authCard {
+  width: 100%;
+  max-width: 420px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 32px 24px;
+  background: var(--surface);
+  box-shadow: 0 18px 48px -32px rgba(14, 27, 51, 0.3);
+}
+
+@media (min-width: 520px) {
+  .authCard {
+    padding: 40px 36px;
+  }
+}
+
+.authCard .h2 {
+  font-size: 30px;
+}
+
+.authSub {
+  margin: 8px 0 28px;
+  color: var(--muted);
+  font-size: 15px;
+}
+
+.authForm {
+  display: grid;
+  gap: 18px;
+}
+
+.authRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.linkButton {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-family: var(--sans);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.linkButton:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.divider::before,
+.divider::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--border);
+}
+
+.status {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--navy);
+  font-size: 15px;
+}
+
+.authFoot {
+  margin: 24px 0 0;
+  color: var(--muted);
+  font-size: 15px;
+  text-align: center;
+}
+
+/* Small phones: keep both header buttons, a little tighter. */
+@media (max-width: 519px) {
+  .headerActions {
+    gap: 8px;
+  }
+  .headerActions .btn,
+  .headerActions .btnOutline {
+    min-height: 40px;
+    padding: 0 12px;
+    font-size: 14px;
+  }
+  .logo {
+    font-size: 20px;
+  }
+}
+
+.shortLabel {
+  display: none;
+}
+
+/* Narrow phones (iPhone SE): a shorter header button so both fit. */
+@media (max-width: 400px) {
+  .headerActions .longLabel {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+  .headerActions .shortLabel {
+    display: inline;
+  }
+  .headerActions .btn,
+  .headerActions .btnOutline {
+    padding: 0 10px;
+  }
+  .headerInner {
+    gap: 10px;
+  }
+}
+
+/* Very narrow phones (320 px): the mark only, the name kept for screen readers. */
+@media (max-width: 350px) {
+  .logoText {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+}
+
+/* Form buttons may wrap on narrow screens. */
+.authForm .btn,
+.authForm .btnOutline {
+  white-space: normal;
+  text-align: center;
+  line-height: 1.3;
+  padding-top: 10px;
+  padding-bottom: 10px;
+}

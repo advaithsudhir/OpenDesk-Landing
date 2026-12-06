@@ -21,6 +21,7 @@ import { loadLabContext } from "../lib/pipeline/server.ts";
 import { levelFromRms, NoSoundWatch } from "../lib/app/micLevel.ts";
 import { buildReportEmail, reportSections, reportSectionsHtml, reportSectionsText, reportSubject } from "../lib/report/email.ts";
 import { sendIdempotencyKey, sendReport } from "../lib/report/send.ts";
+import { checkDemoRequest, demoRequestEmail, DEMO_REQUEST_TO, RateLimiter } from "../lib/site/demoRequest.ts";
 import { applySuggestion, rebase, recheck, StaleSuggestionError } from "../lib/pipeline/suggestions.ts";
 
 const DAD_PATTERN = "^B\\d{3,5}/\\d{2}$";
@@ -817,6 +818,38 @@ await testAsync("refuses: no report email set; not ready; staff", async () => {
   await assert.rejects(send(sendState({ blocker: "Some sections need review." }), m.mailer), /need review/);
   await assert.rejects(send(sendState({ role: "staff" }), m.mailer), /Only a doctor/);
   assert.equal(m.sent.length, 0);
+});
+
+/* ------------------------------------------------------------------ */
+console.log("Website: Book a demo");
+const demo = { name: "Asha Nair", lab: "Made-up Lab", city: "Trivandrum", phone: "+91 98765 43210", email: "asha@lab.example", cases: "300–600", started: 1000 };
+test("a complete request passes; every field is required and checked", () => {
+  const r = checkDemoRequest(demo, 10_000);
+  assert.equal(r.ok, true);
+  assert.equal(checkDemoRequest({ ...demo, city: " " }, 10_000).error, "Please fill in every field.");
+  assert.match(checkDemoRequest({ ...demo, email: "nope" }, 10_000).error, /email/);
+  assert.match(checkDemoRequest({ ...demo, phone: "abc" }, 10_000).error, /phone/);
+  assert.match(checkDemoRequest({ ...demo, cases: "a million" }, 10_000).error, /cases/);
+});
+test("spam guard: the hidden field filled in, or sent too fast → treated as spam (nothing is sent)", () => {
+  assert.equal(checkDemoRequest({ ...demo, website: "http://spam.example" }, 10_000).spam, true);
+  assert.equal(checkDemoRequest({ ...demo, started: 9_000 }, 10_000).spam, true, "under 3 seconds");
+});
+test("rate limit: 5 an hour per address, then refused; other addresses unaffected; resets after the hour", () => {
+  const rl = new RateLimiter(5, 3_600_000);
+  for (let i = 0; i < 5; i++) assert.equal(rl.allow("1.1.1.1", i), true);
+  assert.equal(rl.allow("1.1.1.1", 10), false);
+  assert.equal(rl.allow("2.2.2.2", 10), true);
+  assert.equal(rl.allow("1.1.1.1", 3_600_010), true);
+});
+test("the email to the team: subject with lab and city, every field, HTML escaped, line breaks removed", () => {
+  const r = checkDemoRequest({ ...demo, lab: "<b>Lab</b>\nBcc: x@y.z" }, 10_000);
+  const e = demoRequestEmail(r.request);
+  assert.equal(e.subject, "Demo request: <b>Lab</b> Bcc: x@y.z, Trivandrum");
+  assert.doesNotMatch(e.subject, /\n/);
+  assert.match(e.html, /&lt;b&gt;Lab&lt;\/b&gt;/);
+  for (const v of ["Asha Nair", "Trivandrum", "+91 98765 43210", "asha@lab.example", "300–600"]) assert.match(e.text, new RegExp(v.replace(/[+]/g, "\\+")));
+  assert.equal(DEMO_REQUEST_TO, "advaithsudhir@gmail.com");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
