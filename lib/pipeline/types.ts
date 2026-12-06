@@ -1,4 +1,5 @@
 import type { ReportType } from "../../config/report-types";
+import type { EditRule, LabExample } from "./labLearning";
 import type { Suggestion } from "./suggestions";
 
 /** A section key of the case's report type, e.g. "macroscopy". */
@@ -31,6 +32,10 @@ export type LabContext = {
   headingWords: Record<string, string[]>;
   /** Recently accepted corrections (from suggestion_feedback). */
   pastCorrections: PastCorrection[];
+  /** De-identified approved reports of this report type (lab_examples), newest first. */
+  examples: LabExample[];
+  /** Edits this lab's doctors made to the AI's draft more than once (lab_edits). */
+  editRules: EditRule[];
 };
 
 export type { ReportType };
@@ -103,7 +108,7 @@ export type PipelineResult = {
   unassigned: UnassignedItem[];
   usage: UsageRecord[];
   /** For the test script only; routes don't send it anywhere. */
-  debug: { segments: unknown; segmenter: unknown; assignments: unknown; cleaner: unknown; checker: unknown };
+  debug: { segments: unknown; segmenter: unknown; assignments: unknown; cleaner: unknown; checker: unknown; examples?: unknown };
 };
 
 /** A pipeline failure. Carries the usage already spent, so it can still be recorded. */

@@ -62,7 +62,8 @@ The code copy of the three system prompts is in `lib/pipeline/systemPrompts.ts`.
 
 1. `system` block 1: the step's fixed system prompt (below). `cache_control: { type: "ephemeral" }`.
 2. `system` block 2: the report type and the lab's context (sections, heading words, meaning clues, formatting rules, NUMBER STYLE, glossary, templates, past corrections). `cache_control: { type: "ephemeral" }`.
-3. `messages`: this recording's segments. Never cached.
+3. `system` block 3 (Segmenter and Cleaner, when there are any): STYLE EXAMPLES, the 3 most similar approved reports of the lab (see "The Lab Brain"). `cache_control: { type: "ephemeral" }`. Kept apart from block 2 so a change of specimen type only re-writes this small block.
+4. `messages`: this recording's segments. Never cached.
 
 Rules:
 - Any change to blocks 1–2 cancels the cache. Never put a date, time, case ID, biopsy number or user name in them. Sort everything (glossary, templates, heading words, corrections).
@@ -80,6 +81,23 @@ Rules:
 `input_tokens` ← `usage.input_tokens` (uncached input only), `output_tokens` ← `usage.output_tokens`, `cache_read_tokens` ← `usage.cache_read_input_tokens`, `cache_write_tokens` ← `usage.cache_creation_input_tokens`. Never put report text, transcripts or error messages into `ai_usage`.
 
 A dictation for a new case has no case yet. Its rows are saved with the lab and a `draft_id`, and attached to the case when the doctor confirms it. Drafts are signed, so the AI results and checks can't be altered on the way back.
+
+---
+
+## The Lab Brain: shared knowledge and learning from approved cases
+
+**Knowledge pack** (`config/knowledge/histopathology/`): specimen types, sites (including digits and laterality), grossing and microscopy phrases, diagnoses by site, and sound-alike mistakes speech-to-text makes with Indian English. Written in our own words from general knowledge. Status: **unreviewed** until a pathologist checks `knowledge-pack-review.md` (regenerate it with `npm run knowledge:review`). It is used only to:
+- recognise and spell words (REFERENCE lists in block 2),
+- turn known mishearings into suggestions (never automatic changes),
+- add speech-to-text keyterms.
+It never adds findings.
+
+**Learning from approved cases.** When a doctor approves a case (`/api/cases/[id]/approve` → `approve_case`):
+- a copy of the final report with the biopsy number removed is saved in `lab_examples`, with the specimen type and site found by the pack;
+- per section, the AI's last dictated draft, the approved text and the word changes between them are saved in `lab_edits`.
+Before the Segmenter and the Cleaner, code picks the 3 most similar examples (same specimen type first, then same site, then newest) for block 3. Until a lab has 3 approved examples, its templates fill in as style examples. A change made at least twice becomes a line in THIS LAB'S USUAL EDITS.
+
+**Speech-to-text keyterms**, in order, until the limit: biopsy words, the lab's glossary, template phrases, words from approved examples and templates, then the knowledge pack.
 
 ---
 
@@ -119,6 +137,9 @@ DIAGNOSIS AND NEGATIVE FINDINGS:
 CASE STAGE:
 - "new case": every section is open.
 - "adding to an existing case": ALREADY FILLED lists sections that have text, and OFF-LIMITS lists sections you must not use (the filled ones and the grossing sections) unless the pathologist says that section's heading in this recording. A later dictation is almost always microscopy and diagnosis. Never put text in an off-limits section by meaning, and never give an off-limits section as "second_choice".
+
+REFERENCE AND STYLE EXAMPLES:
+After these instructions there may be a REFERENCE list (specimen types, grossing and microscopy phrases) and STYLE EXAMPLES (this lab's earlier approved reports). Use them only to recognise what kind of text a segment is. Never take any words, findings or measurements from them.
 
 INPUTS (in the user message): CURRENT_SECTION (the section open on screen, or "none": text before any heading probably belongs to it), CASE STAGE (with ALREADY FILLED and OFF-LIMITS when adding to an existing case), and the SEGMENTS.
 
@@ -250,8 +271,13 @@ SPOKEN COMMANDS (act on them, do not write them out):
 - "open bracket" / "close bracket" → ( )
 - "delete that" / "scratch that" → remove the sentence just before it (it may be in the previous segment: return that segment as "")
 
+REFERENCE, USUAL EDITS AND STYLE EXAMPLES:
+- REFERENCE VOCABULARY is a shared list of histopathology words. Use it only to spell a word the pathologist said, or to raise a suggestion when a heard word sounds like one of them and makes no sense as heard. Never add a word, finding, site or diagnosis because it is in the list.
+- THIS LAB'S USUAL EDITS are changes its doctors made again and again to earlier drafts. When the same words come up, raise them as suggestions (kind "term"); never apply them yourself.
+- STYLE EXAMPLES are earlier approved reports of this lab. Follow their punctuation and layout. Never copy a finding, measurement or diagnosis from them.
+
 INPUTS:
-- After these instructions: REPORT TYPE RULES, NUMBER STYLE, GLOSSARY, TEMPLATES, PAST CORRECTIONS.
+- After these instructions: REPORT TYPE RULES, NUMBER STYLE, GLOSSARY, TEMPLATES, PAST CORRECTIONS, THIS LAB'S USUAL EDITS, REFERENCE VOCABULARY, then (in a separate block) STYLE EXAMPLES.
 - In the user message, per section: SECTION, LOW_CONFIDENCE_WORDS, and the SEGMENTS as [id] raw text. (In "append" mode the section's existing text stays as it is; you only clean the new segments.)
 
 OUTPUT: return ONLY valid JSON, with one object per section you were given:

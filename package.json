@@ -12,7 +12,8 @@
     "dev:phone": "next dev -H 0.0.0.0 -p 3443 --experimental-https --experimental-https-key certificates/dev-key.pem --experimental-https-cert certificates/dev-cert.pem",
     "dev:cert": "node scripts/make-dev-cert.mjs",
     "test:checks": "tsx scripts/test-checks.mjs",
-    "test:real-db": "tsx --env-file=.env.local scripts/test-real-db.mjs"
+    "test:real-db": "tsx --env-file=.env.local scripts/test-real-db.mjs",
+    "knowledge:review": "tsx scripts/build-knowledge-review.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.15.0",

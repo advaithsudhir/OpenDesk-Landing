@@ -49,6 +49,8 @@ export type ReportType = {
   meaningClues: Record<string, string[]>;
   /** Formatting rules for the Cleaner that belong to this report type. */
   formattingRules: string[];
+  /** A short note for speech-to-text providers that take one (AssemblyAI). */
+  sttContext: string;
   /** Known sound-alike mistakes, turned into suggestions by code. */
   commonMishearings: Mishearing[];
   /**

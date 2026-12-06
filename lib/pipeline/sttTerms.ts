@@ -1,27 +1,16 @@
-// Words speech-to-text should listen out for, most important first.
-// Order: biopsy words, the lab's template phrases, the lab's glossary,
-// then the built-in grossing and anatomy words below; cut to the
-// provider's limits.
+// Words speech-to-text should listen out for, most important first:
+//   1. "biopsy number", "biopsy" (said at the start of most dictations)
+//   2. the lab's glossary
+//   3. the lab's template phrases, then words from its approved examples
+//      and templates
+//   4. the shared knowledge pack (config/knowledge/histopathology)
+// cut to the provider's limits (the pack is cut first).
+
+import { packKeyterms } from "../../config/knowledge/histopathology";
+import { exampleWords, type LabExample } from "./labLearning";
 
 /** Said at the start of most dictations. */
 export const BIOPSY_TERMS = ["biopsy number", "biopsy"];
-
-/** Common grossing words speech-to-text tends to mishear ("bit" → "but", "firm" → "foam"). */
-export const GROSSING_TERMS = [
-  "bit", "bits", "firm", "cassette", "cassettes", "formalin", "cores", "linear", "cystic", "excision",
-];
-
-/**
- * Common anatomy and specimen words, for every lab. Added after the lab's
- * own words, so they're the first to be cut if the list is too long.
- */
-export const ANATOMY_TERMS = [
-  "toe", "great toe", "finger", "digit", "thumb", "ray amputation", "below knee amputation",
-  "above knee amputation", "foot", "hand", "gall bladder", "appendix", "uterus", "cervix", "ovary",
-  "fallopian tube", "breast", "nipple", "axilla", "lymph node", "skin", "soft tissue", "colon",
-  "rectum", "small intestine", "stomach", "oesophagus", "duodenum", "prostate", "thyroid", "kidney",
-  "urinary bladder", "testis", "tonsil", "tongue", "lip", "liver", "lung", "bone", "scalp",
-];
 
 /** Deepgram allows 500 tokens of keyterms in all; stay well under it. */
 export const MAX_TERMS = 100;
@@ -30,8 +19,24 @@ export const MAX_TERM_TOKENS = 450;
 /** A cautious token estimate for one term (real tokenizers usually use fewer). */
 export const estimateTokens = (term: string) => Math.ceil(term.length / 3) + 1;
 
-export function buildSttTerms(lab: { templates: { trigger_phrases: string[] }[]; glossary: string[] }): string[] {
-  const all = [...BIOPSY_TERMS, ...lab.templates.flatMap((t) => t.trigger_phrases), ...lab.glossary, ...GROSSING_TERMS, ...ANATOMY_TERMS];
+export function buildSttTerms(lab: {
+  templates: { trigger_phrases: string[]; body?: string; name?: string; section_key?: string; id?: string }[];
+  glossary: string[];
+  examples?: LabExample[];
+}): string[] {
+  const templateWords = exampleWords(
+    lab.examples ?? [],
+    lab.templates
+      .filter((t) => t.body)
+      .map((t) => ({ id: t.id ?? "", name: t.name ?? "", trigger_phrases: t.trigger_phrases, section_key: t.section_key ?? "", body: t.body! }))
+  );
+  const all = [
+    ...BIOPSY_TERMS,
+    ...lab.glossary,
+    ...lab.templates.flatMap((t) => t.trigger_phrases),
+    ...templateWords,
+    ...packKeyterms(),
+  ];
   const seen = new Set<string>();
   const out: string[] = [];
   let tokens = 0;

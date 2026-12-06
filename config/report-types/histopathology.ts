@@ -1,3 +1,4 @@
+import { MISHEARINGS } from "../knowledge/histopathology";
 import type { ReportType } from "./types";
 
 /** Words that start a specimen description ("core biopsy", "excision of …"). */
@@ -92,14 +93,10 @@ export const histopathology: ReportType = {
     "diagnosis section: one diagnosis per line. If the lab style in TEMPLATES uses \"- \" before additional lines, follow it.",
   ],
 
-  commonMishearings: [
-    { pattern: "\\bbut (measuring|measures|measured)\\b", suggestion: "bit $1", reason: "\"but\" before a measurement is usually \"bit\" (a tissue bit)" },
-    { pattern: "\\bfoam(?:y)? (area|areas|cut surface)\\b", suggestion: "firm $1", reason: "\"foam\" is unusual for a cut surface; \"firm\" sounds alike" },
-    { pattern: "\\b(linear|grey(?:-white)?|multiple) codes\\b", suggestion: "$1 cores", reason: "\"codes\" here is probably \"cores\"" },
-    { pattern: "\\binto (cassettes?|blocks?)\\b", suggestion: "in two $1", reason: "\"into\" before cassettes is often \"in two\"; check the number" },
-    { pattern: "\\bmetered\\b", suggestion: "submitted", reason: "\"metered\" isn't a grossing word; probably \"submitted\"" },
-    { pattern: "\\b(?:the )?largest measurement measuring\\b", suggestion: "the largest measuring", reason: "\"measurement measuring\" is probably \"measuring\" said once" },
-  ],
+  sttContext: "Histopathology grossing and microscopy dictation, Indian English.",
+
+  // From the shared knowledge pack (config/knowledge/histopathology).
+  commonMishearings: MISHEARINGS,
 
   negativeFindings: {
     patterns: [

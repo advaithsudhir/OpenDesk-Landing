@@ -13,6 +13,7 @@ type Effort = "low" | "medium" | "high";
  * case low" in histo-ai-prompts.md):
  *   system block 1: the step's fixed prompt   (cached)
  *   system block 2: the lab's context          (cached)
+ *   system block 3: style examples (optional, cached)
  *   user message:   this recording             (not cached)
  *
  * Returns the parsed JSON and one usage record. On failure throws a
@@ -26,6 +27,8 @@ export async function callClaude<S extends z.ZodType>(opts: {
   fixedPrompt: string;
   labContext: string;
   userMessage: string;
+  /** Style examples (system block 3, cached on its own): the same specimen type reuses the cache. */
+  examples?: string;
   schema: S;
 }): Promise<{ data: z.infer<S>; usage: UsageRecord }> {
   let response;
@@ -36,6 +39,9 @@ export async function callClaude<S extends z.ZodType>(opts: {
       system: [
         { type: "text", text: opts.fixedPrompt, cache_control: { type: "ephemeral" } },
         { type: "text", text: opts.labContext, cache_control: { type: "ephemeral" } },
+        ...(opts.examples?.trim()
+          ? [{ type: "text" as const, text: opts.examples, cache_control: { type: "ephemeral" as const } }]
+          : []),
       ],
       messages: [{ role: "user", content: opts.userMessage }],
       output_config: { effort: opts.effort, format: zodOutputFormat(opts.schema) },

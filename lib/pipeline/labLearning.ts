@@ -1,0 +1,190 @@
+// Learning from a lab's own approved cases, inside the app only:
+//  - de-identified copies of approved reports become style examples;
+//  - what doctors changed between the AI's draft and the approved text
+//    becomes "this lab's usual edits".
+// Pure functions: easy to test, no database.
+
+import { sectionKeys, sectionLabel, type ReportType } from "../../config/report-types";
+import type { Mishearing } from "../../config/report-types/types";
+import type { Template } from "./types";
+
+export type LabExample = {
+  case_id: string;
+  specimen_type: string | null;
+  site: string | null;
+  /** De-identified approved text per section key. */
+  sections: Record<string, string>;
+  created_at: string;
+};
+
+export type EditPair = { from: string; to: string };
+export type EditRule = EditPair & { count: number };
+
+/** How many approved examples before templates stop standing in for them. */
+export const ENOUGH_EXAMPLES = 3;
+
+/**
+ * Removes the case's biopsy number from report text, in any spacing
+ * ("B999/26", "B 999 / 26"). Reports hold no patient details, so with the
+ * number gone the copy can't be linked back to a patient.
+ */
+export function deidentify(text: string, biopsyNo: string): string {
+  const compact = biopsyNo.replace(/\s+/g, "");
+  if (!compact) return text;
+  const pattern = compact
+    .split("")
+    .map((c) => c.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"))
+    .join("\\s*");
+  return text
+    // The number, a "biopsy number" before it, and a full stop or colon right after it.
+    .replace(new RegExp(`(?:biopsy\\s+(?:number|no\\.?)\\s*:?\\s*)?${pattern}(?:\\s*[.:;,](?=\\s|$))?`, "gi"), "")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\s+([.,;:])/g, "$1")
+    .trim();
+}
+
+const words = (s: string) => s.split(/\s+/).filter(Boolean);
+const norm = (w: string) => w.toLowerCase().replace(/[^a-z0-9.×/-]/g, "");
+
+/**
+ * What changed between the AI's draft and the approved text, as short
+ * "from → to" pairs (word-level, ignoring case and punctuation-only changes).
+ */
+export function diffEdits(draft: string, final: string, maxWords = 8): EditPair[] {
+  const a = words(draft);
+  const b = words(final);
+  const A = a.map(norm);
+  const B = b.map(norm);
+  // Longest common subsequence table.
+  const L = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  }
+  const pairs: EditPair[] = [];
+  let i = 0;
+  let j = 0;
+  let from: string[] = [];
+  let to: string[] = [];
+  const flush = () => {
+    const f = from.join(" ").replace(/[.,;:]+$/, "");
+    const t = to.join(" ").replace(/[.,;:]+$/, "");
+    if ((f || t) && norm(f) !== norm(t) && from.length <= maxWords && to.length <= maxWords) pairs.push({ from: f, to: t });
+    from = [];
+    to = [];
+  };
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && A[i] === B[j]) {
+      flush();
+      i++;
+      j++;
+    } else if (j < b.length && (i >= a.length || L[i][j + 1] >= L[i + 1][j])) to.push(b[j++]);
+    else from.push(a[i++]);
+  }
+  flush();
+  return pairs;
+}
+
+/** Edits made at least `minCount` times across approved cases, most frequent first. */
+export function aggregateEditRules(edits: EditPair[], minCount = 2, max = 15): EditRule[] {
+  const counts = new Map<string, EditRule>();
+  for (const e of edits) {
+    if (!e.from && !e.to) continue;
+    const key = `${e.from.toLowerCase()}→${e.to.toLowerCase()}`;
+    const r = counts.get(key) ?? { from: e.from, to: e.to, count: 0 };
+    r.count++;
+    counts.set(key, r);
+  }
+  return [...counts.values()]
+    .filter((r) => r.count >= minCount)
+    .sort((x, y) => y.count - x.count || x.from.localeCompare(y.from, "en"))
+    .slice(0, max);
+}
+
+/**
+ * The n approved examples most like this case: same specimen type and site
+ * first, then same specimen type, then same site, then the newest. One per
+ * case (the latest approval).
+ */
+export function pickExamples(
+  examples: LabExample[],
+  target: { specimen_type: string | null; site: string | null },
+  n = 3
+): LabExample[] {
+  const latest = new Map<string, LabExample>();
+  for (const e of examples) {
+    const prev = latest.get(e.case_id);
+    if (!prev || prev.created_at < e.created_at) latest.set(e.case_id, e);
+  }
+  const score = (e: LabExample) =>
+    (target.specimen_type && e.specimen_type === target.specimen_type ? 2 : 0) + (target.site && e.site === target.site ? 1 : 0);
+  return [...latest.values()]
+    .sort((x, y) => score(y) - score(x) || (x.created_at < y.created_at ? 1 : -1) || x.case_id.localeCompare(y.case_id))
+    .slice(0, n);
+}
+
+/**
+ * The style-examples prompt block (cached as its own block). Approved
+ * examples first; while there are fewer than ENOUGH_EXAMPLES, the lab's
+ * templates stand in.
+ */
+export function formatExamples(rt: ReportType, examples: LabExample[], templates: Template[]): string {
+  if (!examples.length && !templates.length) return "";
+  const lines = [
+    "STYLE EXAMPLES (approved reports from this lab, de-identified). Use them ONLY for wording, spelling, layout and which section things go in. Never copy a finding, number or word from them into this report.",
+  ];
+  examples.forEach((e, n) => {
+    lines.push(`=== Example ${n + 1}${e.specimen_type || e.site ? ` (${[e.specimen_type, e.site].filter(Boolean).join(", ")})` : ""} ===`);
+    for (const key of sectionKeys(rt)) if (e.sections[key]?.trim()) lines.push(`${sectionLabel(rt, key)}: ${e.sections[key].trim()}`);
+  });
+  if (examples.length < ENOUGH_EXAMPLES && templates.length) {
+    lines.push("=== The lab's templates (style, until there are enough approved reports) ===");
+    for (const t of [...templates].sort((a, b) => a.name.localeCompare(b.name, "en"))) {
+      lines.push(`${sectionLabel(rt, t.section_key)} — ${t.name}: ${t.body}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+const STOP = new Set([
+  "measuring", "measures", "section", "sections", "within", "showing", "received", "submitted", "entire", "tissue",
+  "multiple", "single", "largest", "between", "without", "evidence", "approximately", "surface", "appears", "together",
+]);
+
+/** Distinctive words from approved examples and templates, for speech-to-text keyterms (most frequent first). */
+export function exampleWords(examples: LabExample[], templates: Template[], max = 30): string[] {
+  const counts = new Map<string, number>();
+  const texts = [...examples.flatMap((e) => Object.values(e.sections)), ...templates.map((t) => t.body)];
+  for (const t of texts) {
+    for (const w of t.toLowerCase().match(/[a-z][a-z-]{5,}/g) ?? []) {
+      if (STOP.has(w)) continue;
+      counts.set(w, (counts.get(w) ?? 0) + 1);
+    }
+  }
+  return [...counts]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "en"))
+    .slice(0, max)
+    .map(([w]) => w);
+}
+
+export type MishearingMatch = { start: number; end: number; current_text: string; suggested_text: string; reason: string };
+
+/**
+ * Known sound-alike mistakes ("foam area" → "firm area") found in text from
+ * `from` on. Each becomes a suggestion, never an automatic change. Matches
+ * that overlap an earlier one are skipped.
+ */
+export function findMishearings(rules: Mishearing[], text: string, from = 0): MishearingMatch[] {
+  const out: MishearingMatch[] = [];
+  for (const rule of rules) {
+    for (const m of text.slice(from).matchAll(new RegExp(rule.pattern, "gi"))) {
+      const start = from + m.index!;
+      const end = start + m[0].length;
+      if (out.some((o) => start < o.end && end > o.start)) continue;
+      let suggested = m[0].replace(new RegExp(rule.pattern, "i"), rule.suggestion);
+      if (/^[A-Z]/.test(m[0])) suggested = suggested[0].toUpperCase() + suggested.slice(1);
+      if (suggested === m[0]) continue;
+      out.push({ start, end, current_text: m[0], suggested_text: suggested, reason: rule.reason });
+    }
+  }
+  return out;
+}

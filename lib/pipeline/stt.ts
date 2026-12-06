@@ -25,10 +25,12 @@ export type Transcription = { transcript: string; usage: UsageRecord; lowConfide
 export async function transcribe(
   audio: Uint8Array,
   mimeType: string,
-  terms: string[]
+  terms: string[],
+  /** A short note about the dictation, for providers that take one (AssemblyAI). */
+  context?: string
 ): Promise<Transcription> {
   const cleanTerms = [...new Set(terms.map((t) => t.trim()).filter(Boolean))].slice(0, 100);
-  const result = sttProvider() === "deepgram" ? await deepgram(audio, mimeType, cleanTerms) : await assemblyai(audio, cleanTerms);
+  const result = sttProvider() === "deepgram" ? await deepgram(audio, mimeType, cleanTerms) : await assemblyai(audio, cleanTerms, context);
   result.usage.low_confidence_words = result.lowConfidence.length;
   return result;
 }
@@ -91,7 +93,7 @@ async function deepgram(audio: Uint8Array, mimeType: string, terms: string[]) {
 
 const ASSEMBLYAI = "https://api.assemblyai.com/v2";
 
-async function assemblyai(audio: Uint8Array, terms: string[]) {
+async function assemblyai(audio: Uint8Array, terms: string[], context?: string) {
   const key = requireEnv("ASSEMBLYAI_API_KEY");
   const auth = { authorization: key };
 
@@ -103,17 +105,23 @@ async function assemblyai(audio: Uint8Array, terms: string[]) {
   if (!up.ok) throw new PipelineError(`Speech-to-text failed (AssemblyAI upload ${up.status})`);
   const { upload_url } = (await up.json()) as { upload_url: string };
 
-  const created = await fetch(`${ASSEMBLYAI}/transcript`, {
-    method: "POST",
-    headers: { ...auth, "content-type": "application/json" },
-    body: JSON.stringify({
-      audio_url: upload_url,
-      language_code: "en",
-      domain: "medical-v1", // Medical Mode
-      // AssemblyAI's current name for word boost; at most 6 words a phrase.
-      keyterms_prompt: terms.filter((t) => t.split(/\s+/).length <= 6),
-    }),
-  });
+  const create = (withContext: boolean) =>
+    fetch(`${ASSEMBLYAI}/transcript`, {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({
+        audio_url: upload_url,
+        language_code: "en",
+        domain: "medical-v1", // Medical Mode
+        // Keyterms (AssemblyAI's current name for word boost); at most 6 words a phrase.
+        keyterms_prompt: terms.filter((t) => t.split(/\s+/).length <= 6),
+        // A short note about the dictation (supported by AssemblyAI's default model).
+        ...(withContext && context ? { prompt: context } : {}),
+      }),
+    });
+  let created = await create(true);
+  // If the note isn't accepted together with keyterms, retry once without it.
+  if (created.status === 400 && context) created = await create(false);
   if (!created.ok) throw new PipelineError(`Speech-to-text failed (AssemblyAI ${created.status})`);
   const { id } = (await created.json()) as { id: string };
 

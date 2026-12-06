@@ -7,6 +7,7 @@
 // nothing per-call goes in.
 
 import * as z from "zod/v4";
+import { referenceVocabulary } from "../../config/knowledge/histopathology";
 import { sectionKeys, type ReportType } from "../../config/report-types";
 import { templateBlanks } from "../../reportChecks";
 import { BIOPSY, NOT_PLACED } from "./assign";
@@ -62,8 +63,14 @@ export function segmenterLabContext(rt: ReportType, lab: LabContext): string {
     "MEANING CLUES:",
     ...clues,
     templateBlock,
+    "REFERENCE (shared knowledge pack; for recognising text only):",
+    `- specimen types (nature_of_specimen): ${ref.specimenTypes.join(", ")}`,
+    `- grossing phrases (macroscopy): ${ref.grossing.join(", ")}`,
+    `- microscopy phrases: ${ref.microscopy.join(", ")}`,
   ].join("\n");
 }
+
+const ref = referenceVocabulary();
 
 /** What the Segmenter must know about the case it is dictating into. */
 export type CaseStage = { filled: string[]; offLimits: string[] };
@@ -138,6 +145,15 @@ export function cleanerLabContext(rt: ReportType, lab: LabContext): string {
     "",
     "PAST CORRECTIONS (accepted by this lab's doctors):",
     ...(corrections.length ? corrections : ["none"]),
+    "",
+    "THIS LAB'S USUAL EDITS (changes its doctors made to the AI draft more than once; suggest the same change when the same words appear):",
+    ...(lab.editRules?.length ? lab.editRules.map((r) => `- "${r.from}" → "${r.to}" (${r.count}×)`) : ["none"]),
+    "",
+    "REFERENCE VOCABULARY (shared knowledge pack; for recognising and spelling words only — never add a word or finding from it):",
+    `- sites and position words: ${ref.sites.join(", ")}`,
+    `- grossing phrases: ${ref.grossing.join(", ")}`,
+    `- microscopy phrases: ${ref.microscopy.join(", ")}`,
+    `- diagnosis names: ${ref.diagnoses.join(", ")}`,
   ].join("\n");
 }
 

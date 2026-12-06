@@ -73,7 +73,7 @@ export async function POST(request: Request) {
 
     const { bytes, mimeType } = await readAudio(form);
     const lab = await loadLabContext(supabase, labId, reportType.id);
-    const stt = await transcribe(bytes, mimeType, sttTerms(lab));
+    const stt = await transcribe(bytes, mimeType, sttTerms(lab), reportType.sttContext);
     usage = [stt.usage];
 
     const result = await runPipeline({

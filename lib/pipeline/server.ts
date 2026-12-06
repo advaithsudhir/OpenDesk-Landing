@@ -10,6 +10,7 @@ import { createAdminClient } from "../supabase/admin";
 import { createClient } from "../supabase/server";
 export { matchesPattern } from "./biopsy";
 import { labelIsAutomatic, specimenLabelFrom } from "./specimen";
+import { aggregateEditRules, type EditPair, type LabExample } from "./labLearning";
 import { buildSttTerms } from "./sttTerms";
 import { ServiceError } from "./suggestionService";
 import { getReportType, sectionKeys, type ReportType } from "../../config/report-types";
@@ -68,7 +69,7 @@ export async function loadLabContext(
   labId: string,
   reportType: string = "histopathology"
 ): Promise<LabContext> {
-  const [lab, templates, feedback] = await Promise.all([
+  const [lab, templates, feedback, examples, edits] = await Promise.all([
     supabase.from("labs").select("*").eq("id", labId).single(),
     supabase.from("section_templates").select("*").eq("lab_id", labId).order("name"),
     supabase
@@ -80,6 +81,20 @@ export async function loadLabContext(
       .in("kind", ["term", "possible_mishearing"])
       .order("created_at", { ascending: false })
       .limit(100),
+    supabase
+      .from("lab_examples")
+      .select("case_id, specimen_type, site, sections, created_at")
+      .eq("lab_id", labId)
+      .eq("report_type", reportType)
+      .order("created_at", { ascending: false })
+      .limit(200),
+    supabase
+      .from("lab_edits")
+      .select("changes")
+      .eq("lab_id", labId)
+      .eq("report_type", reportType)
+      .order("created_at", { ascending: false })
+      .limit(500),
   ]);
   if (lab.error || templates.error) throw new HttpError(500, "Couldn't read the lab's glossary and templates.");
 
@@ -106,6 +121,9 @@ export async function loadLabContext(
     matchDecimals: (lab.data.match_decimals as boolean | null) ?? true,
     headingWords: (lab.data.heading_words as LabContext["headingWords"] | null) ?? {},
     pastCorrections,
+    // Before the lab-learning migration these tables don't exist: no examples yet.
+    examples: examples.error ? [] : ((examples.data ?? []) as LabExample[]),
+    editRules: edits.error ? [] : aggregateEditRules((edits.data ?? []).flatMap((r) => (r.changes ?? []) as EditPair[])),
   };
 }
 

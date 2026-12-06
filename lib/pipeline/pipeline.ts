@@ -27,6 +27,8 @@ import {
   type CleanerOutput,
   type CleanerSectionInput,
 } from "./prompts";
+import { detectSpecimen } from "../../config/knowledge/histopathology";
+import { findMishearings, formatExamples, pickExamples } from "./labLearning";
 import { segmentTranscript, withoutHint, type Segment } from "./segment";
 import { newSuggestionId, rebase, type Suggestion } from "./suggestions";
 import { CHECKER_SYSTEM, CLEANER_SYSTEM, SEGMENTER_SYSTEM } from "./systemPrompts";
@@ -154,6 +156,12 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
   /** Segments moved away from an off-limits section (they get a "Move to …?" suggestion back). */
   const redirected = new Set<string>();
 
+  // Style examples for the Segmenter: the lab's approved reports most like
+  // this dictation (same specimen type/site first), or its templates.
+  const segmenterTarget = detectSpecimen([transcript, existing("nature_of_specimen"), existing("macroscopy")].join(" "));
+  const segmenterPicked = pickExamples(lab.examples ?? [], segmenterTarget, 3);
+  const segmenterExamples = formatExamples(rt, segmenterPicked, lab.templates);
+
   /* 2. Segmenter, or straight into one section ------------------------ */
 
   if (input.sectionKey) {
@@ -172,6 +180,7 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
       effort: "low",
       fixedPrompt: SEGMENTER_SYSTEM,
       labContext: segmenterLabContext(rt, lab),
+      examples: segmenterExamples,
       userMessage: segmenterUserMessage(input.currentSection ?? null, segmentation.segments, {
         filled,
         offLimits: [...offLimits],
@@ -356,6 +365,14 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
 
   /* 8. Cleaner: one call for every section ---------------------------- */
 
+  // Style examples for the Cleaner: the lab's approved reports most like
+  // this one (specimen type/site from what was placed in nature of specimen
+  // and macroscopy, else from the whole dictation).
+  const placed = ["nature_of_specimen", "macroscopy"].flatMap((k) => [existing(k), ...(pieces.get(k) ?? []).map((p) => p.raw)]).join(" ");
+  const cleanerTarget = detectSpecimen(placed).specimen_type || detectSpecimen(placed).site ? detectSpecimen(placed) : segmenterTarget;
+  const cleanerPicked = pickExamples(lab.examples ?? [], cleanerTarget, 3);
+  const cleanerExamples = formatExamples(rt, cleanerPicked, lab.templates);
+
   const cleanerInputs: CleanerSectionInput[] = cleanKeys.map((key) => ({
     key,
     lowConfidence: lowFor(key),
@@ -371,6 +388,7 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
       effort: "medium",
       fixedPrompt: CLEANER_SYSTEM,
       labContext: cleanerLabContext(rt, lab),
+      examples: cleanerExamples,
       userMessage: cleanerUserMessage(input.biopsyNo ?? biopsy.number, inputs),
       schema: cleanerSchema(keys),
     });
@@ -490,27 +508,19 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
     }
     // Known sound-alike mistakes ("but measuring" → "bit measuring"): suggestions,
     // even when speech-to-text was confident.
-    for (const rule of rt.commonMishearings) {
-      const re = new RegExp(rule.pattern, "gi");
-      for (const m of text.slice(base.length).matchAll(re)) {
-        const start = base.length + m.index!;
-        const end = start + m[0].length;
-        if (suggestions.some((o) => start < o.end && end > o.start)) continue;
-        let suggested = m[0].replace(new RegExp(rule.pattern, "i"), rule.suggestion);
-        if (/^[A-Z]/.test(m[0])) suggested = suggested[0].toUpperCase() + suggested.slice(1);
-        if (suggested === m[0]) continue;
-        suggestions.push({
-          id: newSuggestionId(),
-          section_key: key,
-          start,
-          end,
-          current_text: m[0],
-          suggested_text: suggested,
-          kind: "possible_mishearing",
-          reason: rule.reason,
-          confidence: "medium",
-        });
-      }
+    for (const m of findMishearings(rt.commonMishearings, text, base.length)) {
+      if (suggestions.some((o) => m.start < o.end && m.end > o.start)) continue;
+      suggestions.push({
+        id: newSuggestionId(),
+        section_key: key,
+        start: m.start,
+        end: m.end,
+        current_text: m.current_text,
+        suggested_text: m.suggested_text,
+        kind: "possible_mishearing",
+        reason: m.reason,
+        confidence: "medium",
+      });
     }
     for (const m of text.slice(base.length).matchAll(/\[([^\[\]]+)\]/g)) {
       const start = base.length + m.index!;
@@ -615,6 +625,7 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
       segmenter: segmenterDebug,
       assignments,
       cleaner: cleanerDebug,
+      examples: { segmenter: segmenterPicked.map((e) => e.case_id), cleaner: cleanerPicked.map((e) => e.case_id), target: cleanerTarget },
       checker: checkerDebug,
     },
   };

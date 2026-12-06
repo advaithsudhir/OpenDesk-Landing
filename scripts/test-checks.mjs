@@ -12,7 +12,10 @@ import { MISSING_REASON, resolveAssignments } from "../lib/pipeline/assign.ts";
 import { findBiopsyNumber, isBiopsyLeadOnly, removeWordSequence, spokenToId } from "../lib/pipeline/biopsy.ts";
 import { segmentTranscript, withoutHint } from "../lib/pipeline/segment.ts";
 import { cleanSpecimenLabel, labelIsAutomatic, specimenLabelFrom } from "../lib/pipeline/specimen.ts";
-import { ANATOMY_TERMS, buildSttTerms, estimateTokens, MAX_TERM_TOKENS, MAX_TERMS } from "../lib/pipeline/sttTerms.ts";
+import { buildSttTerms, estimateTokens, MAX_TERM_TOKENS, MAX_TERMS } from "../lib/pipeline/sttTerms.ts";
+import { detectSpecimen, KNOWLEDGE_PACK_STATUS, packKeyterms } from "../config/knowledge/histopathology/index.ts";
+import { aggregateEditRules, deidentify, diffEdits, findMishearings, formatExamples, pickExamples } from "../lib/pipeline/labLearning.ts";
+import { renderReview, REVIEW_PATH } from "./build-knowledge-review.mjs";
 import { applySuggestion, rebase, recheck, StaleSuggestionError } from "../lib/pipeline/suggestions.ts";
 
 const DAD_PATTERN = "^B\\d{3,5}/\\d{2}$";
@@ -212,10 +215,11 @@ test("short negative findings are recognised ('No atypia.', 'No evidence of mali
   for (const t of ["No atypia.", "No evidence of malignancy.", "Negative for malignancy."]) assert.ok(p.some((r) => r.test(t)), t);
   assert.ok(!p.some((r) => r.test("Epidermal inclusion cyst, right third toe.")));
 });
-test("grossing keyterms come after the lab's glossary and before anatomy words", () => {
+test("grossing keyterms (from the pack) come after the lab's glossary, before the pack's other words", () => {
   const terms = buildSttTerms({ templates: [], glossary: ["haemorrhage"] });
   for (const w of ["bit", "firm", "cassettes", "formalin", "cores", "linear", "cystic", "excision"]) assert.ok(terms.includes(w), w);
-  assert.ok(terms.indexOf("haemorrhage") < terms.indexOf("bit") && terms.indexOf("excision") < terms.indexOf("toe"));
+  assert.ok(terms.indexOf("haemorrhage") < terms.indexOf("bit"));
+  assert.ok(terms.indexOf("excision") < terms.indexOf("punch biopsy"), "then specimen types");
 });
 
 /* ------------------------------------------------------------------ */
@@ -344,18 +348,98 @@ const lab = {
   templates: [{ trigger_phrases: ["routine gall bladder"] }, { trigger_phrases: ["routine appendix"] }],
   glossary: ["haemorrhage", "Gall Bladder", "cholelithiasis"],
 };
-const terms = buildSttTerms(lab);
-test("order: biopsy words, templates, glossary, then built-in anatomy; no duplicates", () => {
+const terms = buildSttTerms({
+  ...lab,
+  examples: [
+    { case_id: "c1", specimen_type: "skin biopsy", site: "toe", created_at: "2026-12-01", sections: { macroscopy: "Received keratinous nodule, keratinous material within." } },
+  ],
+});
+test("order: biopsy words, glossary, template phrases, example words, then the knowledge pack; no duplicates", () => {
   assert.deepEqual(terms.slice(0, 2), ["biopsy number", "biopsy"]);
-  assert.ok(terms.indexOf("routine gall bladder") < terms.indexOf("cholelithiasis"));
-  assert.ok(terms.indexOf("cholelithiasis") < terms.indexOf("toe"));
+  assert.ok(terms.indexOf("haemorrhage") < terms.indexOf("routine gall bladder"), "glossary before template phrases");
+  assert.ok(terms.indexOf("routine appendix") < terms.indexOf("keratinous"), "template phrases before example words");
+  assert.ok(terms.indexOf("keratinous") < terms.indexOf("cassette"), "example words before the pack");
+  assert.ok(packKeyterms().includes("cassette"));
   assert.equal(terms.filter((t) => t.toLowerCase() === "gall bladder").length, 1);
 });
-test(`within limits (<= ${MAX_TERMS} terms, <= ${MAX_TERM_TOKENS} estimated tokens)`, () => {
+test(`within limits (<= ${MAX_TERMS} terms, <= ${MAX_TERM_TOKENS} estimated tokens); the pack is cut first`, () => {
   const big = buildSttTerms({ templates: lab.templates, glossary: Array.from({ length: 150 }, (_, i) => `lab term ${i}`) });
   assert.ok(big.length <= MAX_TERMS);
   assert.ok(big.reduce((n, t) => n + estimateTokens(t), 0) <= MAX_TERM_TOKENS);
-  assert.ok(!big.includes(ANATOMY_TERMS.at(-1)), "built-in words are cut first");
+  assert.ok(!big.includes(packKeyterms().at(-1)), "pack words are cut first");
+  assert.ok(big.includes("lab term 0"));
+});
+
+/* ------------------------------------------------------------------ */
+console.log("Knowledge pack");
+const sayMish = (text) => findMishearings(histopathology.commonMishearings, text).map((m) => [m.current_text, m.suggested_text]);
+test("catches 'foam area', 'linear codes' and 'into cassette' as suggestions", () => {
+  assert.deepEqual(sayMish("Cut section shows a foam area."), [["foam area", "firm area"]]);
+  assert.deepEqual(sayMish("Received two linear codes of tissue."), [["linear codes", "linear cores"]]);
+  assert.deepEqual(sayMish("Entire tissue submitted into cassette."), [["into cassette", "in two cassette"]]);
+  assert.deepEqual(sayMish("Foam area noted."), [["Foam area", "Firm area"]], "keeps the capital");
+});
+test("leaves normal text alone (no false alarms)", () => {
+  for (const t of [
+    "Cut section shows a firm grey-white area.",
+    "Two linear cores, each 1 cm.",
+    "Entire tissue submitted in two cassettes.",
+    "Tumour infiltrating into the dermis.",
+    "Foamy macrophages are seen.",
+  ]) assert.deepEqual(sayMish(t), [], t);
+});
+test("is marked unreviewed, and its review file is up to date", () => {
+  assert.equal(KNOWLEDGE_PACK_STATUS, "unreviewed");
+  const onDisk = readFileSync(REVIEW_PATH, "utf8").replace(/\r\n/g, "\n");
+  assert.equal(onDisk, renderReview(), "run: npm run knowledge:review");
+});
+test("specimen type and site are recognised", () => {
+  assert.deepEqual(detectSpecimen("Excision biopsy from right third toe."), { specimen_type: "excision biopsy", site: "digit" });
+  assert.equal(detectSpecimen("Gall bladder for histopathology.").specimen_type, "gall bladder");
+  assert.deepEqual(detectSpecimen("received a label"), { specimen_type: null, site: null });
+});
+
+/* ------------------------------------------------------------------ */
+console.log("Learning from approved cases");
+test("de-identify removes the biopsy number in any spacing", () => {
+  assert.equal(deidentify("Biopsy number B999/26. Cyst, right toe.", "B999/26"), "Cyst, right toe.");
+  assert.equal(deidentify("Report for B 999 / 26 follows.", "B999/26"), "Report for follows.");
+  assert.equal(deidentify("No number here.", "B999/26"), "No number here.");
+});
+test("edits between AI draft and approved text; repeated ones become rules", () => {
+  const e1 = diffEdits("Received but measuring 1 cm. Submitted into cassette.", "Received bit measuring 1 cm. Submitted in two cassettes.");
+  assert.deepEqual(e1, [
+    { from: "but", to: "bit" },
+    { from: "into cassette", to: "in two cassettes" },
+  ]);
+  assert.deepEqual(diffEdits("Same text.", "same text"), [], "case and punctuation don't count");
+  const e2 = diffEdits("A but measuring 2 cm.", "A bit measuring 2 cm.");
+  const rules = aggregateEditRules([...e1, ...e2]);
+  assert.deepEqual(rules, [{ from: "but", to: "bit", count: 2 }]);
+});
+const ex = (case_id, specimen_type, site, created_at) => ({ case_id, specimen_type, site, created_at, sections: { diagnosis: `${case_id} dx` } });
+test("similar examples: same specimen type and site first, then type, then site, then newest; one per case", () => {
+  const all = [
+    ex("old-same", "excision biopsy", "digit", "2026-11-01"),
+    ex("type-only", "excision biopsy", "breast", "2026-11-20"),
+    ex("site-only", "skin biopsy", "digit", "2026-11-25"),
+    ex("newest-other", "cholecystectomy", "gall bladder", "2026-12-05"),
+    ex("type-only", "excision biopsy", "breast", "2026-11-28"), // approved again
+  ];
+  const picked = pickExamples(all, { specimen_type: "excision biopsy", site: "digit" });
+  assert.deepEqual(picked.map((e) => e.case_id), ["old-same", "type-only", "site-only"]);
+  assert.equal(picked[1].created_at, "2026-11-28", "the latest approval of a case");
+  assert.deepEqual(pickExamples(all, { specimen_type: null, site: null }, 2).map((e) => e.case_id), ["newest-other", "type-only"]);
+});
+test("style examples: templates stand in until there are enough approved cases", () => {
+  const tpl = [{ id: "t", name: "Routine appendix", trigger_phrases: ["routine appendix"], section_key: "macroscopy", body: "Appendix measuring [length] cm." }];
+  const few = formatExamples(histopathology, [ex("a", "excision biopsy", "digit", "2026-12-01")], tpl);
+  assert.match(few, /Never copy a finding/);
+  assert.match(few, /Example 1 \(excision biopsy, digit\)/);
+  assert.match(few, /Routine appendix: Appendix measuring/);
+  const enough = formatExamples(histopathology, [1, 2, 3].map((n) => ex(`c${n}`, null, null, `2026-12-0${n}`)), tpl);
+  assert.doesNotMatch(enough, /Routine appendix/);
+  assert.equal(formatExamples(histopathology, [], []), "");
 });
 
 /* ------------------------------------------------------------------ */

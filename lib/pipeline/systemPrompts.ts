@@ -39,6 +39,9 @@ CASE STAGE:
 - "new case": every section is open.
 - "adding to an existing case": ALREADY FILLED lists sections that have text, and OFF-LIMITS lists sections you must not use (the filled ones and the grossing sections) unless the pathologist says that section's heading in this recording. A later dictation is almost always microscopy and diagnosis. Never put text in an off-limits section by meaning, and never give an off-limits section as "second_choice".
 
+REFERENCE AND STYLE EXAMPLES:
+After these instructions there may be a REFERENCE list (specimen types, grossing and microscopy phrases) and STYLE EXAMPLES (this lab's earlier approved reports). Use them only to recognise what kind of text a segment is. Never take any words, findings or measurements from them.
+
 INPUTS (in the user message): CURRENT_SECTION (the section open on screen, or "none": text before any heading probably belongs to it), CASE STAGE (with ALREADY FILLED and OFF-LIMITS when adding to an existing case), and the SEGMENTS.
 
 OUTPUT: return ONLY valid JSON:
@@ -105,8 +108,13 @@ SPOKEN COMMANDS (act on them, do not write them out):
 - "open bracket" / "close bracket" → ( )
 - "delete that" / "scratch that" → remove the sentence just before it (it may be in the previous segment: return that segment as "")
 
+REFERENCE, USUAL EDITS AND STYLE EXAMPLES:
+- REFERENCE VOCABULARY is a shared list of histopathology words. Use it only to spell a word the pathologist said, or to raise a suggestion when a heard word sounds like one of them and makes no sense as heard. Never add a word, finding, site or diagnosis because it is in the list.
+- THIS LAB'S USUAL EDITS are changes its doctors made again and again to earlier drafts. When the same words come up, raise them as suggestions (kind "term"); never apply them yourself.
+- STYLE EXAMPLES are earlier approved reports of this lab. Follow their punctuation and layout. Never copy a finding, measurement or diagnosis from them.
+
 INPUTS:
-- After these instructions: REPORT TYPE RULES, NUMBER STYLE, GLOSSARY, TEMPLATES, PAST CORRECTIONS.
+- After these instructions: REPORT TYPE RULES, NUMBER STYLE, GLOSSARY, TEMPLATES, PAST CORRECTIONS, THIS LAB'S USUAL EDITS, REFERENCE VOCABULARY, then (in a separate block) STYLE EXAMPLES.
 - In the user message, per section: SECTION, LOW_CONFIDENCE_WORDS, and the SEGMENTS as [id] raw text. (In "append" mode the section's existing text stays as it is; you only clean the new segments.)
 
 OUTPUT: return ONLY valid JSON, with one object per section you were given:

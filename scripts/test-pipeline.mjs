@@ -19,7 +19,8 @@ import { createClient } from "@supabase/supabase-js";
 import { histopathology } from "../config/report-types/index.ts";
 import { matchesPattern } from "../lib/pipeline/biopsy.ts";
 import { runPipeline } from "../lib/pipeline/pipeline.ts";
-import { ANATOMY_TERMS, buildSttTerms } from "../lib/pipeline/sttTerms.ts";
+import { buildSttTerms } from "../lib/pipeline/sttTerms.ts";
+import { packKeyterms } from "../config/knowledge/histopathology/index.ts";
 import { CHECKER_SYSTEM, CLEANER_SYSTEM, SEGMENTER_SYSTEM } from "../lib/pipeline/systemPrompts.ts";
 
 // Each case: a transcript, and checks on the result ([description, passed]).
@@ -248,8 +249,11 @@ async function loadLab() {
         biopsyPattern: lab.biopsy_pattern,
         matchDecimals: lab.match_decimals ?? true,
         headingWords: lab.heading_words ?? {},
-        // No past corrections, so runs are repeatable.
+        // No past corrections or approved examples, so runs are repeatable
+        // (templates stand in as style examples).
         pastCorrections: [],
+        examples: [],
+        editRules: [],
       };
     }
   }
@@ -278,6 +282,8 @@ async function loadLab() {
     matchDecimals: true,
     headingWords: {},
     pastCorrections: [],
+    examples: [],
+    editRules: [],
   };
 }
 
@@ -297,7 +303,8 @@ const failures = [];
 const pending = [];
 
 const keyterms = buildSttTerms(lab);
-console.log(`Speech keyterms for this lab: ${keyterms.length} (${keyterms.filter((t) => ANATOMY_TERMS.includes(t)).length} built-in anatomy words fit)\n`);
+const packTerms = new Set(packKeyterms().map((t) => t.toLowerCase()));
+console.log(`Speech keyterms for this lab: ${keyterms.length} (${keyterms.filter((t) => packTerms.has(t.toLowerCase())).length} from the knowledge pack)\n`);
 
 // Follow-up dictations go into the case as the previous dictation left it.
 let caseTexts = {};

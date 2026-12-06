@@ -52,6 +52,8 @@ type CaseInfo = {
   status: string;
   edited_after_sending: boolean;
   report_type?: string | null;
+  /** Set once a doctor approves (after migration 20261209). */
+  approved_at?: string | null;
 };
 
 const STATUS_CLASS: Record<string, string> = {
@@ -358,11 +360,26 @@ export default function CaseView({
             ? "Only a doctor can approve."
             : null;
 
-  const approve = () => {
-    if (approveBlocked) return;
+  /** Saves the approval (and the lab's de-identified style example). */
+  const saveApproval = async (prefix = "") => {
+    await sendJson(`/api/cases/${caseInfo.id}/approve`, "POST", {});
+    setNotice(`${prefix}Approved. A copy without the biopsy number is saved as a style example for this lab. Email sending comes in Phase 5.`);
+  };
+
+  const approve = async () => {
+    if (approveBlocked || busy) return;
     // Never send with suggestions silently pending.
     if (suggestionCount > 0) return setApproveAsk(true);
-    setNotice("Email sending comes in Phase 5.");
+    setBusy("approve");
+    setError(null);
+    try {
+      await saveApproval();
+      router.refresh();
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBusy(null);
+    }
   };
 
   const keepAllAndApprove = async () => {
@@ -371,7 +388,7 @@ export default function CaseView({
     try {
       await sendJson(`/api/cases/${caseInfo.id}/keep-all`, "POST", {});
       setApproveAsk(false);
-      setNotice("All suggestions kept as said. Email sending comes in Phase 5.");
+      await saveApproval("All suggestions kept as said. ");
       router.refresh();
     } catch (err) {
       fail(err);
@@ -791,12 +808,16 @@ export default function CaseView({
 
       <div className={styles.stickyBottom}>
         <div className={styles.stickyInner}>
-          <button type="button" className={`${styles.button} ${styles.buttonBlock}`} disabled={!!approveBlocked} aria-describedby="approve-reason" onClick={approve}>
-            Approve and email
+          <button type="button" className={`${styles.button} ${styles.buttonBlock}`} disabled={!!approveBlocked || busy === "approve"} aria-describedby="approve-reason" onClick={approve}>
+            {busy === "approve" ? "Approving…" : caseInfo.approved_at ? "Approve again" : "Approve and email"}
           </button>
           <p id="approve-reason" className={styles.stickyReason}>
             {approveBlocked ??
-              (suggestionCount > 0 ? `${suggestionCount} suggestion${suggestionCount === 1 ? "" : "s"} not reviewed.` : "Email sending comes in Phase 5.")}
+              (suggestionCount > 0
+                ? `${suggestionCount} suggestion${suggestionCount === 1 ? "" : "s"} not reviewed.`
+                : caseInfo.approved_at
+                  ? `Approved ${new Date(caseInfo.approved_at).toLocaleString()}. Email sending comes in Phase 5.`
+                  : "Email sending comes in Phase 5.")}
           </p>
         </div>
       </div>
