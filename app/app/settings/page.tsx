@@ -28,6 +28,7 @@ export default async function SettingsPage() {
           match_decimals: lab.match_decimals,
           glossary: [...lab.glossary].sort((a, b) => a.localeCompare(b)),
           heading_words: lab.heading_words,
+          test_biopsy_numbers: lab.test_biopsy_numbers,
         }}
         members={(members ?? []).map((m) => ({
           id: m.user_id,

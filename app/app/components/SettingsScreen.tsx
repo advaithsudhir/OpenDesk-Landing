@@ -7,6 +7,7 @@ import {
   removeGlossaryTerm,
   setHeadingWords,
   setMatchDecimals,
+  setTestBiopsyNumbers,
   updateReportEmail,
   type ActionResult,
 } from "../settings/actions";
@@ -31,6 +32,7 @@ export default function SettingsScreen({
     match_decimals: boolean;
     glossary: string[];
     heading_words: Record<string, string[]>;
+    test_biopsy_numbers: string[];
   };
   members: { id: string; name: string; role: string; isYou: boolean }[];
   isAdmin: boolean;
@@ -46,6 +48,8 @@ export default function SettingsScreen({
   const [newTerm, setNewTerm] = useState("");
   const initialHeadings = Object.fromEntries(SECTION_ORDER.map((k) => [k, (lab.heading_words[k] ?? []).join(", ")]));
   const [headings, setHeadings] = useState<Record<string, string>>(initialHeadings);
+  const initialTestNumbers = lab.test_biopsy_numbers.join(", ");
+  const [testNumbers, setTestNumbers] = useState(initialTestNumbers);
   const headingsChanged = SECTION_ORDER.some((k) => headings[k] !== initialHeadings[k]);
 
   const run = (action: () => Promise<ActionResult>, done?: string, after?: () => void) =>
@@ -243,6 +247,40 @@ export default function SettingsScreen({
       <p className={styles.groupFooter}>
         Words the doctor says to start a section, added to the ones always understood.
         {!isAdmin && " Only a lab admin can change them."}
+      </p>
+
+      <h2 className={styles.groupLabel}>Test cases</h2>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          run(() => setTestBiopsyNumbers(testNumbers), "Test biopsy numbers saved.");
+        }}
+      >
+        <div className={styles.group}>
+          <div className={styles.fieldBlock}>
+            <label htmlFor="test-biopsy-numbers" className={styles.fieldBlockLabel}>
+              Test biopsy numbers
+            </label>
+            <input
+              id="test-biopsy-numbers"
+              className={styles.fieldBlockInput}
+              value={testNumbers}
+              onChange={(e) => setTestNumbers(e.target.value)}
+              placeholder={canEditGlossary ? "e.g. B998/26, B999/26" : "None"}
+              disabled={!canEditGlossary || pending}
+              autoCapitalize="characters"
+            />
+          </div>
+        </div>
+        {canEditGlossary && testNumbers !== initialTestNumbers && (
+          <button type="submit" className={`${styles.button} ${styles.buttonBlock}`} style={{ marginTop: 12 }} disabled={pending}>
+            Save test biopsy numbers
+          </button>
+        )}
+      </form>
+      <p className={styles.groupFooter}>
+        Cases with these numbers are marked “Test”. Approving a test case never teaches the AI. Each case also has its own switch.
+        {!canEditGlossary && " Only doctors and admins can change this."}
       </p>
 
       <HoldKeySetting />

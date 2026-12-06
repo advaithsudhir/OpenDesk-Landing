@@ -54,6 +54,8 @@ type CaseInfo = {
   report_type?: string | null;
   /** Set once a doctor approves (after migration 20261209). */
   approved_at?: string | null;
+  /** A test case: approving it saves nothing for learning (after migration 20261210). */
+  is_test?: boolean;
 };
 
 const STATUS_CLASS: Record<string, string> = {
@@ -367,8 +369,26 @@ export default function CaseView({
 
   /** Saves the approval (and the lab's de-identified style example). */
   const saveApproval = async (prefix = "") => {
-    await sendJson(`/api/cases/${caseInfo.id}/approve`, "POST", {});
-    setNotice(`${prefix}Approved. A copy without the biopsy number is saved as a style example for this lab. Email sending comes in Phase 5.`);
+    const res = await sendJson<{ is_test?: boolean }>(`/api/cases/${caseInfo.id}/approve`, "POST", {});
+    setNotice(
+      res.is_test
+        ? `${prefix}Approved. This is a test case, so nothing was saved for the lab to learn from. Email sending comes in Phase 5.`
+        : `${prefix}Approved. A copy without the biopsy number is saved as a style example for this lab. Email sending comes in Phase 5.`
+    );
+  };
+
+  const setTestCase = async (on: boolean) => {
+    setBusy("test");
+    setError(null);
+    try {
+      await sendJson(`/api/cases/${caseInfo.id}/test`, "POST", { is_test: on });
+      setNotice(on ? "Marked as a test case. Approving it won't teach the AI anything." : "Marked as a real case.");
+      router.refresh();
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBusy(null);
+    }
   };
 
   const approve = async () => {
@@ -500,7 +520,10 @@ export default function CaseView({
               Cases
             </Link>
             <span className={styles.desktopOnly} />
-            <h1 className={styles.navTitle}>{caseInfo.biopsy_no}</h1>
+            <h1 className={styles.navTitle}>
+              {caseInfo.biopsy_no}
+              {caseInfo.is_test && <span className={styles.testBadge}>Test</span>}
+            </h1>
             <span style={{ justifySelf: "end" }}>
               <button
                 type="button"
@@ -539,6 +562,26 @@ export default function CaseView({
               >
                 {busy === "accept-all" ? "Accepting…" : safe.length ? `Accept all safe (${safe.length})` : "Accept all safe"}
               </button>
+            </div>
+          )}
+
+          {canReview && (
+            <div className={styles.switchRow} style={{ marginTop: 12 }}>
+              <span id="test-case-label">
+                Test case
+                <span className={styles.rowSub} style={{ display: "block", whiteSpace: "normal" }}>
+                  Never used as a style example or for the lab's usual edits.
+                </span>
+              </span>
+              <button
+                type="button"
+                role="switch"
+                className={styles.toggle}
+                aria-checked={!!caseInfo.is_test}
+                aria-labelledby="test-case-label"
+                disabled={busy === "test"}
+                onClick={() => setTestCase(!caseInfo.is_test)}
+              />
             </div>
           )}
 

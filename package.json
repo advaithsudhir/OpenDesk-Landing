@@ -13,7 +13,8 @@
     "dev:cert": "node scripts/make-dev-cert.mjs",
     "test:checks": "tsx scripts/test-checks.mjs",
     "test:real-db": "tsx --env-file=.env.local scripts/test-real-db.mjs",
-    "knowledge:review": "tsx scripts/build-knowledge-review.mjs"
+    "knowledge:review": "tsx scripts/build-knowledge-review.mjs",
+    "test:db-rules": "tsx scripts/test-db-rules.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.15.0",
@@ -26,6 +27,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1",
     "@types/node": "^22.10.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",

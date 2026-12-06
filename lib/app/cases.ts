@@ -11,6 +11,8 @@ export type CaseRow = {
   /** All sections of the case's report type. */
   total: number;
   sent_at: string | null;
+  /** A test case (never used for learning). */
+  is_test: boolean;
 };
 
 /** The lab's cases, newest first (the Cases screen and the computer's case queue). */
@@ -20,7 +22,8 @@ export async function loadCaseRows(
 ): Promise<{ cases: CaseRow[]; failed: boolean }> {
   const { data, error } = await supabase
     .from("cases")
-    .select("id, biopsy_no, specimen_label, status, created_at, case_sections ( text ), email_log ( sent_at )")
+    // "*": works before and after the test-cases migration (is_test).
+    .select("*, case_sections ( text ), email_log ( sent_at )")
     .eq("lab_id", labId)
     .order("created_at", { ascending: false })
     .limit(500);
@@ -38,6 +41,7 @@ export async function loadCaseRows(
       filled: sections.filter((s) => (s.text ?? "").trim()).length,
       total: sections.length || 5,
       sent_at: sends.at(-1) ?? null,
+      is_test: !!c.is_test,
     };
   });
   return { cases, failed: !!error };

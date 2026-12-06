@@ -132,7 +132,10 @@ export default function CasesScreen({
                 return (
                   <Link key={c.id} href={`/app/cases/${c.id}`} className={styles.row}>
                     <div className={styles.rowMain}>
-                      <div className={styles.rowTitle}>{c.biopsy_no}</div>
+                      <div className={styles.rowTitle}>
+                  {c.biopsy_no}
+                  {c.is_test && <span className={styles.testBadge}>Test</span>}
+                </div>
                       {c.specimen_label && <div className={styles.rowSub}>{c.specimen_label}</div>}
                       <div className={`${styles.rowStatus} ${status.className}`}>{status.text}</div>
                     </div>

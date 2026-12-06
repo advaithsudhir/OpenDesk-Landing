@@ -1171,3 +1171,17 @@ button.row {
     box-shadow: 0 0 0 2px var(--accent);
   }
 }
+
+/* "Test" badge on test cases */
+.testBadge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  vertical-align: middle;
+  color: var(--secondary);
+  background: rgba(120, 120, 128, 0.16);
+}

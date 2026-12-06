@@ -87,7 +87,10 @@ export default function CaseQueue({ cases, currentId, labName }: { cases: CaseRo
               aria-current={c.id === currentId ? "page" : undefined}
             >
               <div className={styles.rowMain}>
-                <div className={styles.rowTitle}>{c.biopsy_no}</div>
+                <div className={styles.rowTitle}>
+                  {c.biopsy_no}
+                  {c.is_test && <span className={styles.testBadge}>Test</span>}
+                </div>
                 {c.specimen_label && <div className={styles.rowSub}>{c.specimen_label}</div>}
                 <div className={`${styles.rowStatus} ${cls}`} style={{ fontSize: 13 }}>
                   {c.status === "sent" ? label : `${label} · ${c.filled} of ${c.total}`}

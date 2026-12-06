@@ -17,6 +17,7 @@ import { detectSpecimen, KNOWLEDGE_PACK_STATUS, packKeyterms } from "../config/k
 import { aggregateEditRules, deidentify, diffEdits, findMishearings, formatExamples, pickExamples } from "../lib/pipeline/labLearning.ts";
 import { renderReview, REVIEW_PATH } from "./build-knowledge-review.mjs";
 import { BACKUP_MARK, transcribe } from "../lib/pipeline/stt.ts";
+import { loadLabContext } from "../lib/pipeline/server.ts";
 import { applySuggestion, rebase, recheck, StaleSuggestionError } from "../lib/pipeline/suggestions.ts";
 
 const DAD_PATTERN = "^B\\d{3,5}/\\d{2}$";
@@ -556,6 +557,57 @@ await testAsync("AssemblyAI fails twice → Deepgram transcribes, marked as back
     }
   )
 );
+
+/* ------------------------------------------------------------------ */
+console.log("Another lab's examples never reach this lab's AI");
+// A fake database that (wrongly) returns rows from two labs and a test case.
+const fakeDb = (rowsFor) => ({
+  from(table) {
+    const q = {
+      calls: [],
+      select() { return q; },
+      eq(col, val) { q.calls.push([col, val]); return q; },
+      in() { return q; },
+      is() { return q; },
+      gte() { return q; },
+      order() { return q; },
+      limit() { return q; },
+      single() { return Promise.resolve({ data: { id: "lab-a", glossary: [] }, error: null }); },
+      then(ok, bad) { return Promise.resolve({ data: rowsFor(table, q.calls), error: null }).then(ok, bad); },
+    };
+    return q;
+  },
+});
+const leaky = (table) =>
+  table === "lab_examples"
+    ? [
+        { lab_id: "lab-a", case_id: "a1", specimen_type: null, site: null, sections: { diagnosis: "A" }, created_at: "2026-12-01", cases: { is_test: false } },
+        { lab_id: "lab-b", case_id: "b1", specimen_type: null, site: null, sections: { diagnosis: "B" }, created_at: "2026-12-02", cases: { is_test: false } },
+        { lab_id: "lab-a", case_id: "t1", specimen_type: null, site: null, sections: { diagnosis: "T" }, created_at: "2026-12-03", cases: { is_test: true } },
+      ]
+    : table === "lab_edits"
+      ? [
+          ...[1, 2].map(() => ({ lab_id: "lab-a", case_id: "a1", changes: [{ from: "but", to: "bit" }], cases: { is_test: false } })),
+          ...[1, 2, 3].map(() => ({ lab_id: "lab-b", case_id: "b1", changes: [{ from: "lab b", to: "secret" }], cases: { is_test: false } })),
+          ...[1, 2].map(() => ({ lab_id: "lab-a", case_id: "t1", changes: [{ from: "test", to: "only" }], cases: { is_test: true } })),
+        ]
+      : [];
+await testAsync("loadLabContext keeps only this lab's real cases, even if the database returned more", async () => {
+  const ctx = await loadLabContext(fakeDb(leaky), "lab-a");
+  assert.deepEqual(ctx.examples.map((e) => e.case_id), ["a1"]);
+  assert.deepEqual(ctx.editRules.map((r) => `${r.from}→${r.to}`), ["but→bit"]);
+  const prompt = formatExamples(histopathology, pickExamples(ctx.examples, { specimen_type: null, site: null }), []);
+  assert.doesNotMatch(prompt, /Diagnosis: [BT]\b/);
+});
+await testAsync("and it asks the database for this lab's rows only", async () => {
+  const asked = [];
+  await loadLabContext(fakeDb((table, calls) => (asked.push([table, calls]), [])), "lab-a");
+  for (const t of ["lab_examples", "lab_edits"]) {
+    const calls = asked.filter(([n]) => n === t).flatMap(([, c]) => c);
+    assert.ok(calls.some(([c, v]) => c === "lab_id" && v === "lab-a"), `${t} filtered by lab`);
+    assert.ok(calls.some(([c, v]) => c === "cases.is_test" && v === false), `${t} leaves out test cases`);
+  }
+});
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;

@@ -32,6 +32,26 @@ export async function setMatchDecimals(on: boolean): Promise<ActionResult> {
   return error ? { error: "The number style couldn't be saved." } : ok();
 }
 
+/** Saves the lab's test biopsy numbers (comma- or line-separated). Doctors and admins. */
+export async function setTestBiopsyNumbers(text: string): Promise<ActionResult> {
+  const { supabase, lab, role } = await getAppContext();
+  if (!lab) return { error: "You're not part of a lab." };
+  if (!canEditContent(role)) return { error: "Only doctors and admins can change the test biopsy numbers." };
+  const list = [
+    ...new Set(
+      text
+        .split(/[,\n]/)
+        .map((n) => n.trim().toUpperCase().replace(/\s+/g, ""))
+        .filter((n) => n && n.length <= 40)
+    ),
+  ].slice(0, 200);
+  const { error } = await supabase.from("labs").update({ test_biopsy_numbers: list }).eq("id", lab.id);
+  if (error && (error.code === "PGRST204" || error.code === "42703")) {
+    return { error: "Test cases aren't set up yet: run migration 20261210000000_test_cases.sql." };
+  }
+  return error ? { error: "The test biopsy numbers couldn't be saved." } : ok();
+}
+
 const SECTION_KEYS = ["clinical_details", "nature_of_specimen", "macroscopy", "microscopy", "diagnosis"] as const;
 
 /** Saves the lab's own heading words. `words`: comma-separated text per section. Admin only. */

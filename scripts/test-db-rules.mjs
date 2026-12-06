@@ -1,0 +1,219 @@
+// Database rules test: applies every migration to a throwaway Postgres that
+// runs in memory (PGlite), then checks, logged in as each lab's users, that
+//   - a lab only reads its own lab_examples, lab_edits and edit history;
+//   - nobody can save an example or edits into another lab, or for a test case;
+//   - approving a test case saves nothing for learning;
+//   - only doctors/admins switch the test flag; listed test numbers mark cases.
+// Touches no real database. Free; run with: npm run test:db-rules
+//
+// Supabase pieces the migrations rely on are stood in for: the roles
+// anon/authenticated, auth.users, and auth.uid() (the logged-in user).
+
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { PGlite } from "@electric-sql/pglite";
+
+const MIGRATIONS = fileURLToPath(new URL("../supabase/migrations/", import.meta.url));
+const db = new PGlite();
+
+await db.exec(`
+  create role anon nologin;
+  create role authenticated nologin;
+  create role service_role nologin bypassrls;
+  create schema auth;
+  create table auth.users (
+    id uuid primary key,
+    email text,
+    raw_user_meta_data jsonb default '{}'::jsonb,
+    created_at timestamptz default now()
+  );
+  create function auth.uid() returns uuid language sql stable as
+    $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+  grant usage on schema public, auth to anon, authenticated;
+  grant execute on function auth.uid() to anon, authenticated;
+`);
+
+const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
+for (const f of files) {
+  try {
+    await db.exec(readFileSync(MIGRATIONS + f, "utf8"));
+  } catch (err) {
+    console.error(`Migration ${f} failed: ${err.message}`);
+    process.exit(1);
+  }
+}
+// What Supabase grants logged-in users by default (the policies then decide).
+await db.exec(`
+  grant select, insert, update, delete on all tables in schema public to authenticated;
+  grant usage, select on all sequences in schema public to authenticated;
+  grant execute on all functions in schema public to authenticated;
+`);
+console.log(`Applied ${files.length} migrations to a throwaway in-memory database\n`);
+
+/* ---------- Two labs ---------- */
+
+const id = {
+  labA: "aaaaaaaa-0000-0000-0000-000000000001",
+  labB: "bbbbbbbb-0000-0000-0000-000000000001",
+  docA: "aaaaaaaa-0000-0000-0000-0000000000d1",
+  staffA: "aaaaaaaa-0000-0000-0000-0000000000s1".replace("s", "e"),
+  docB: "bbbbbbbb-0000-0000-0000-0000000000d1",
+  caseA: "aaaaaaaa-0000-0000-0000-0000000000c1",
+  testA: "aaaaaaaa-0000-0000-0000-0000000000c2",
+  caseB: "bbbbbbbb-0000-0000-0000-0000000000c1",
+};
+
+await db.exec(`
+  insert into auth.users (id, email) values
+    ('${id.docA}', 'doc-a@example.test'), ('${id.staffA}', 'staff-a@example.test'), ('${id.docB}', 'doc-b@example.test');
+  insert into public.labs (id, name, report_email) values
+    ('${id.labA}', 'Lab A', 'a@example.test'), ('${id.labB}', 'Lab B', 'b@example.test');
+  insert into public.lab_members (lab_id, user_id, role) values
+    ('${id.labA}', '${id.docA}', 'doctor'), ('${id.labA}', '${id.staffA}', 'staff'), ('${id.labB}', '${id.docB}', 'doctor');
+  insert into public.cases (id, lab_id, biopsy_no) values
+    ('${id.caseA}', '${id.labA}', 'A100/26'), ('${id.testA}', '${id.labA}', 'A999/26'), ('${id.caseB}', '${id.labB}', 'B100/26');
+  update public.case_sections set text = 'Made-up text.';
+  update public.cases set is_test = true where id = '${id.testA}';
+`);
+// Edit history, examples and edits for both labs (made-up text).
+for (const [lab, kase] of [[id.labA, id.caseA], [id.labB, id.caseB]]) {
+  await db.exec(`
+    insert into public.section_history (section_id, source, text_before, text_after)
+      select id, 'dictation', '', 'Made-up text.' from public.case_sections where case_id = '${kase}';
+    insert into public.lab_examples (lab_id, case_id, specimen_type, site, sections)
+      values ('${lab}', '${kase}', 'excision biopsy', 'digit', '{"diagnosis": "Made-up diagnosis ${lab}."}');
+    insert into public.lab_edits (lab_id, case_id, section_key, ai_text, final_text, changes)
+      values ('${lab}', '${kase}', 'macroscopy', 'but measuring', 'bit measuring', '[{"from":"but","to":"bit"}]');
+  `);
+}
+
+/* ---------- Helpers ---------- */
+
+let passed = 0;
+let failed = 0;
+async function test(name, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log(`  ✓ ${name}`);
+  } catch (err) {
+    failed++;
+    console.log(`  ✗ ${name}\n      ${String(err.message).split("\n").join("\n      ")}`);
+  } finally {
+    await db.exec("reset role; select set_config('request.jwt.claim.sub', '', false);");
+  }
+}
+/** Runs SQL as a logged-in user (database rules apply). */
+async function as(userId, sql, params = []) {
+  await db.exec(`set role authenticated; select set_config('request.jwt.claim.sub', '${userId}', false);`);
+  try {
+    return (await db.query(sql, params)).rows;
+  } finally {
+    await db.exec("reset role; select set_config('request.jwt.claim.sub', '', false);");
+  }
+}
+const refused = async (userId, sql, params = []) => {
+  try {
+    await as(userId, sql, params);
+  } catch {
+    return true;
+  }
+  return false;
+};
+const labsOf = (rows) => [...new Set(rows.map((r) => r.lab_id))].sort();
+
+/* ---------- Reading ---------- */
+
+console.log("Each lab reads only its own learning data and history");
+await test("lab_examples: Lab A sees only Lab A's; Lab B only Lab B's", async () => {
+  assert.deepEqual(labsOf(await as(id.docA, "select lab_id from public.lab_examples")), [id.labA]);
+  assert.deepEqual(labsOf(await as(id.docB, "select lab_id from public.lab_examples")), [id.labB]);
+  assert.equal((await as(id.staffA, "select lab_id from public.lab_examples")).length, 1, "staff see their lab's too");
+});
+await test("lab_edits: each lab sees only its own", async () => {
+  assert.deepEqual(labsOf(await as(id.docA, "select lab_id from public.lab_edits")), [id.labA]);
+  assert.deepEqual(labsOf(await as(id.docB, "select lab_id from public.lab_edits")), [id.labB]);
+});
+await test("section_history (edit history): each lab sees only its own cases'", async () => {
+  const rows = await as(id.docA, "select c.lab_id from public.section_history h join public.case_sections s on s.id = h.section_id join public.cases c on c.id = s.case_id");
+  assert.ok(rows.length > 0);
+  assert.deepEqual(labsOf(rows), [id.labA]);
+  const direct = await as(id.docB, "select count(*)::int as n from public.section_history h join public.case_sections s on s.id = h.section_id where s.case_id = $1", [id.caseA]);
+  assert.equal(direct[0].n, 0, "Lab B can't read Lab A's history even by case id");
+});
+await test("asking for another lab's rows by lab id returns nothing", async () => {
+  assert.equal((await as(id.docA, "select * from public.lab_examples where lab_id = $1", [id.labB])).length, 0);
+  assert.equal((await as(id.docA, "select * from public.lab_edits where lab_id = $1", [id.labB])).length, 0);
+});
+
+/* ---------- Writing ---------- */
+
+console.log("Nobody can write learning data into another lab, or change it");
+await test("can't add an example or edit to another lab", async () => {
+  assert.ok(await refused(id.docA, `insert into public.lab_examples (lab_id, case_id, sections, created_by) values ($1, $2, '{}', $3)`, [id.labB, id.caseB, id.docA]));
+  assert.ok(await refused(id.docA, `insert into public.lab_edits (lab_id, case_id, section_key, ai_text, final_text, created_by) values ($1, $2, 'diagnosis', '', '', $3)`, [id.labB, id.caseB, id.docA]));
+});
+await test("staff can't add examples; nobody can edit or delete them", async () => {
+  assert.ok(await refused(id.staffA, `insert into public.lab_examples (lab_id, case_id, sections, created_by) values ($1, $2, '{}', $3)`, [id.labA, id.caseA, id.staffA]));
+  const changed = await as(id.docA, "update public.lab_examples set site = 'x' returning id");
+  const deleted = await as(id.docA, "delete from public.lab_edits returning id");
+  assert.equal(changed.length + deleted.length, 0);
+});
+await test("can't approve another lab's case", async () => {
+  assert.ok(await refused(id.docA, "select public.approve_case($1, null, null, '{}'::jsonb, '[]'::jsonb)", [id.caseB]));
+});
+
+/* ---------- Test cases ---------- */
+
+console.log("Test cases never teach the AI");
+await test("approving a test case saves no example and no edits", async () => {
+  const before = await db.query("select (select count(*) from public.lab_examples)::int as e, (select count(*) from public.lab_edits)::int as d");
+  const r = await as(id.docA, `select public.approve_case($1, 'excision biopsy', 'digit', '{"diagnosis":"x"}'::jsonb, '[{"section_key":"diagnosis","ai_text":"a","final_text":"b","changes":[{"from":"a","to":"b"}]}]'::jsonb) as at`, [id.testA]);
+  assert.ok(r[0].at, "still approved");
+  const after = await db.query("select (select count(*) from public.lab_examples)::int as e, (select count(*) from public.lab_edits)::int as d");
+  assert.deepEqual(after.rows[0], before.rows[0]);
+});
+await test("approving a real case saves one example and its edits", async () => {
+  await as(id.docA, `select public.approve_case($1, 'excision biopsy', 'digit', '{"diagnosis":"x"}'::jsonb, '[{"section_key":"diagnosis","ai_text":"a","final_text":"b","changes":[]}]'::jsonb)`, [id.caseA]);
+  const n = await db.query("select (select count(*) from public.lab_examples where case_id = $1)::int as e, (select count(*) from public.lab_edits where case_id = $1)::int as d", [id.caseA]);
+  assert.deepEqual(n.rows[0], { e: 2, d: 2 });
+});
+await test("even directly, an example or edit for a test case is refused", async () => {
+  assert.ok(await refused(id.docA, `insert into public.lab_examples (lab_id, case_id, sections, created_by) values ($1, $2, '{}', $3)`, [id.labA, id.testA, id.docA]));
+  assert.ok(await refused(id.docA, `insert into public.lab_edits (lab_id, case_id, section_key, ai_text, final_text, created_by) values ($1, $2, 'diagnosis', '', '', $3)`, [id.labA, id.testA, id.docA]));
+});
+await test("only doctors and admins switch the test flag", async () => {
+  assert.ok(await refused(id.staffA, "update public.cases set is_test = false where id = $1", [id.testA]));
+  await as(id.docA, "update public.cases set is_test = false where id = $1", [id.testA]);
+  await as(id.docA, "update public.cases set is_test = true where id = $1", [id.testA]);
+  const r = await db.query("select is_test from public.cases where id = $1", [id.testA]);
+  assert.equal(r.rows[0].is_test, true);
+});
+await test("biopsy numbers on the lab's test list: new and existing cases become test cases", async () => {
+  await db.exec(`insert into public.cases (lab_id, biopsy_no) values ('${id.labA}', 'A 555/26')`);
+  await as(id.docA, "update public.labs set test_biopsy_numbers = array['a555/26', 'A777/26'] where id = $1", [id.labA]);
+  await db.exec(`insert into public.cases (lab_id, biopsy_no) values ('${id.labA}', 'A777/26'), ('${id.labB}', 'A777/26')`);
+  const r = await db.query("select lab_id, biopsy_no, is_test from public.cases where biopsy_no in ('A 555/26', 'A777/26') order by lab_id");
+  assert.deepEqual(r.rows.map((x) => [x.lab_id === id.labA ? "A" : "B", x.biopsy_no, x.is_test]), [
+    ["A", "A 555/26", true],
+    ["A", "A777/26", true],
+    ["B", "A777/26", false], // another lab's list doesn't apply
+  ]);
+  assert.ok(await refused(id.staffA, "update public.labs set test_biopsy_numbers = '{}' where id = $1", [id.labA]), "staff can't change the list");
+});
+
+console.log("The read-only check query");
+await test("supabase/checks/lab_examples_real_only.sql runs and finds only real cases", async () => {
+  const sql = readFileSync(fileURLToPath(new URL("../supabase/checks/lab_examples_real_only.sql", import.meta.url)), "utf8");
+  const [summary, list] = await db.exec(sql);
+  assert.deepEqual(summary.rows.map((r) => [r.lab, r.verdict]), [["Lab A", "ONLY REAL CASES"], ["Lab B", "ONLY REAL CASES"]]);
+  assert.ok(list.rows.length >= 3 && list.rows.every((r) => !r.is_test && !r.lab_mismatch));
+  // A test case's example (made directly, as the database owner) is reported.
+  await db.exec(`insert into public.lab_examples (lab_id, case_id, sections) values ('${id.labA}', '${id.testA}', '{}')`);
+  const [again] = await db.exec(sql);
+  assert.match(again.rows.find((r) => r.lab === "Lab A").verdict, /HAS TEST CASES/);
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed) process.exitCode = 1;

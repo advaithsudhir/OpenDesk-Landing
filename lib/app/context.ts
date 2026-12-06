@@ -13,6 +13,8 @@ export type Lab = {
   glossary: string[];
   /** The lab's own section heading words, e.g. { macroscopy: ["grossing notes"] }. */
   heading_words: Record<string, string[]>;
+  /** Biopsy numbers marked as test: their cases are test cases (after migration 20261210). */
+  test_biopsy_numbers: string[];
 };
 
 /**
@@ -50,6 +52,7 @@ export const getAppContext = cache(async () => {
           match_decimals: first.lab.match_decimals ?? true,
           glossary: first.lab.glossary ?? [],
           heading_words: first.lab.heading_words ?? {},
+          test_biopsy_numbers: first.lab.test_biopsy_numbers ?? [],
         }
       : null,
     role: first?.role ?? null,

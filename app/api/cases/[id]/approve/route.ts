@@ -21,7 +21,8 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
     const { id } = await params;
     const { supabase } = await requireUser();
 
-    const { data: theCase } = await supabase.from("cases").select("id, biopsy_no").eq("id", id).maybeSingle();
+    // "*": works before and after the test-cases migration (is_test).
+    const { data: theCase } = await supabase.from("cases").select("*").eq("id", id).maybeSingle();
     if (!theCase) throw new HttpError(404, "Case not found.");
 
     const { data: rows, error: secErr } = await supabase
@@ -56,6 +57,7 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
       edits.push({ section_key: s.section_key, ai_text: aiText, final_text: finalText, changes });
     }
 
+    // (approve_case saves no example or edits for a test case.)
     const specimen = detectSpecimen(`${finalSections.nature_of_specimen ?? ""}\n${finalSections.macroscopy ?? ""}`);
 
     const { data: approvedAt, error } = await supabase.rpc("approve_case", {
@@ -75,6 +77,8 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
 
     return NextResponse.json({
       approved_at: approvedAt,
+      // A test case: the database saved nothing for learning.
+      is_test: !!theCase.is_test,
       specimen_type: specimen.specimen_type,
       site: specimen.site,
       edits: edits.reduce((n, e) => n + (Array.isArray(e.changes) ? e.changes.length : 0), 0),

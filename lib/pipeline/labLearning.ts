@@ -188,3 +188,15 @@ export function findMishearings(rules: Mishearing[], text: string, from = 0): Mi
   }
   return out;
 }
+
+/** A lab_examples / lab_edits row, with its case's test flag when the database has one. */
+export type LearningRow = { lab_id?: string; cases?: { is_test?: boolean } | { is_test?: boolean }[] | null; [k: string]: unknown };
+
+/** Keeps only this lab's rows from real (not test) cases. */
+export function onlyThisLabsRealCases(rows: LearningRow[], labId: string): LearningRow[] {
+  return rows.filter((r) => {
+    if (r.lab_id !== labId) return false;
+    const c = Array.isArray(r.cases) ? r.cases[0] : r.cases;
+    return !c?.is_test;
+  });
+}

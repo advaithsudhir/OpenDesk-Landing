@@ -10,7 +10,7 @@ import { createAdminClient } from "../supabase/admin";
 import { createClient } from "../supabase/server";
 export { matchesPattern } from "./biopsy";
 import { labelIsAutomatic, specimenLabelFrom } from "./specimen";
-import { aggregateEditRules, type EditPair, type LabExample } from "./labLearning";
+import { aggregateEditRules, onlyThisLabsRealCases, type LearningRow, type EditPair, type LabExample } from "./labLearning";
 import { buildSttTerms } from "./sttTerms";
 import { ServiceError } from "./suggestionService";
 import { getReportType, sectionKeys, type ReportType } from "../../config/report-types";
@@ -56,6 +56,32 @@ export async function roleIn(supabase: SupabaseClient, labId: string, userId: st
   return (data?.role as Role | undefined) ?? null;
 }
 
+/**
+ * This lab's approved examples or edits, without test cases. The database
+ * rules already show a lab only its own rows; the lab and test checks are
+ * repeated here so another lab's or a test case's report can never reach
+ * this lab's AI. Before the lab-learning migration the tables don't exist
+ * (no examples yet); before the test-case migration there is no is_test.
+ */
+async function loadLearningRows(
+  supabase: SupabaseClient,
+  table: "lab_examples" | "lab_edits",
+  columns: string,
+  labId: string,
+  reportType: string,
+  limit: number
+): Promise<Record<string, unknown>[]> {
+  const query = (cols: string, realOnly: boolean) => {
+    let q = supabase.from(table).select(cols).eq("lab_id", labId).eq("report_type", reportType);
+    if (realOnly) q = q.eq("cases.is_test", false);
+    return q.order("created_at", { ascending: false }).limit(limit);
+  };
+  let res = await query(`lab_id, ${columns}, cases!inner(is_test)`, true);
+  if (res.error) res = await query(`lab_id, ${columns}`, false);
+  if (res.error) return [];
+  return onlyThisLabsRealCases((res.data ?? []) as unknown as LearningRow[], labId);
+}
+
 /** How many recent accepted corrections the Cleaner gets as examples. */
 const PAST_CORRECTIONS = 20;
 
@@ -81,20 +107,8 @@ export async function loadLabContext(
       .in("kind", ["term", "possible_mishearing"])
       .order("created_at", { ascending: false })
       .limit(100),
-    supabase
-      .from("lab_examples")
-      .select("case_id, specimen_type, site, sections, created_at")
-      .eq("lab_id", labId)
-      .eq("report_type", reportType)
-      .order("created_at", { ascending: false })
-      .limit(200),
-    supabase
-      .from("lab_edits")
-      .select("changes")
-      .eq("lab_id", labId)
-      .eq("report_type", reportType)
-      .order("created_at", { ascending: false })
-      .limit(500),
+    loadLearningRows(supabase, "lab_examples", "case_id, specimen_type, site, sections, created_at", labId, reportType, 200),
+    loadLearningRows(supabase, "lab_edits", "case_id, changes", labId, reportType, 500),
   ]);
   if (lab.error || templates.error) throw new HttpError(500, "Couldn't read the lab's glossary and templates.");
 
@@ -121,9 +135,8 @@ export async function loadLabContext(
     matchDecimals: (lab.data.match_decimals as boolean | null) ?? true,
     headingWords: (lab.data.heading_words as LabContext["headingWords"] | null) ?? {},
     pastCorrections,
-    // Before the lab-learning migration these tables don't exist: no examples yet.
-    examples: examples.error ? [] : ((examples.data ?? []) as LabExample[]),
-    editRules: edits.error ? [] : aggregateEditRules((edits.data ?? []).flatMap((r) => (r.changes ?? []) as EditPair[])),
+    examples: examples as unknown as LabExample[],
+    editRules: aggregateEditRules(edits.flatMap((r) => (r.changes ?? []) as EditPair[])),
   };
 }
 
