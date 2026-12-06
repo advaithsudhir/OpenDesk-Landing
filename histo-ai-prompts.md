@@ -75,7 +75,7 @@ Rules:
 
 | step | model | tokens | audio_seconds |
 |---|---|---|---|
-| `transcription` | STT provider and model, e.g. `deepgram:nova-3-medical` | 0 | length of the audio |
+| `transcription` | STT provider and model, e.g. `assemblyai:assemblyai-stt-3-7:medical-v1`; `deepgram:nova-3-medical (backup)` when AssemblyAI failed twice and Deepgram was used | 0 | length of the audio |
 | `segmenter` / `cleaner` / `checker` | the model ID actually used | from `response.usage` | null |
 
 `input_tokens` ← `usage.input_tokens` (uncached input only), `output_tokens` ← `usage.output_tokens`, `cache_read_tokens` ← `usage.cache_read_input_tokens`, `cache_write_tokens` ← `usage.cache_creation_input_tokens`. Never put report text, transcripts or error messages into `ai_usage`.

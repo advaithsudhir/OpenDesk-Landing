@@ -12,7 +12,21 @@ const lowWords = (words: { word: string; confidence: number }[]): LowConfidenceW
   return words.filter((w) => w.word && typeof w.confidence === "number" && w.confidence < t);
 };
 
-export type Transcription = { transcript: string; usage: UsageRecord; lowConfidence: LowConfidenceWord[] };
+export type Transcription = {
+  transcript: string;
+  usage: UsageRecord;
+  lowConfidence: LowConfidenceWord[];
+  /** True when AssemblyAI failed twice and Deepgram transcribed this recording instead. */
+  usedBackup?: boolean;
+};
+
+/** Marks a backup transcription in ai_usage.model (no extra column needed). */
+export const BACKUP_MARK = " (backup)";
+
+/** Time for speech-to-text in all, leaving the AI steps room within the route's 300 s on Vercel. */
+const STT_BUDGET_MS = 170_000;
+/** Kept back for Deepgram if AssemblyAI fails. */
+const BACKUP_RESERVE_MS = 30_000;
 
 /**
  * Speech-to-text. The audio is only ever held in memory: it is sent to the
@@ -30,10 +44,41 @@ export async function transcribe(
   context?: string
 ): Promise<Transcription> {
   const cleanTerms = [...new Set(terms.map((t) => t.trim()).filter(Boolean))].slice(0, 100);
-  const result = sttProvider() === "deepgram" ? await deepgram(audio, mimeType, cleanTerms) : await assemblyai(audio, cleanTerms, context);
+  const result: Transcription =
+    sttProvider() === "deepgram" ? await deepgram(audio, mimeType, cleanTerms) : await withBackup(audio, mimeType, cleanTerms, context);
   result.usage.low_confidence_words = result.lowConfidence.length;
   return result;
 }
+
+/**
+ * AssemblyAI, retried once; if both tries fail or run out of time, Deepgram
+ * transcribes this recording (when DEEPGRAM_API_KEY is set). The usage row
+ * then says "deepgram:… (backup)".
+ */
+async function withBackup(audio: Uint8Array, mimeType: string, terms: string[], context?: string): Promise<Transcription> {
+  const end = Date.now() + STT_BUDGET_MS - BACKUP_RESERVE_MS;
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const left = end - Date.now();
+    if (left < 15_000) break;
+    // The first try gets most of the time; the retry gets what is left.
+    const deadline = Date.now() + (attempt === 1 ? Math.min(left - 15_000, 100_000) : left);
+    try {
+      return await assemblyai(audio, terms, context, deadline);
+    } catch (err) {
+      lastError = err;
+      console.error("AssemblyAI attempt failed", { attempt, error: err instanceof Error ? err.message : "unknown" });
+    }
+  }
+  if (!process.env.DEEPGRAM_API_KEY?.trim()) throw lastError ?? new PipelineError("Speech-to-text failed (AssemblyAI)");
+  const backup = await deepgram(audio, mimeType, terms);
+  backup.usage.model = `${backup.usage.model}${BACKUP_MARK}`;
+  return { ...backup, usedBackup: true };
+}
+
+/** fetch with a time limit, so a stuck request can't use up the route's time. */
+const timedFetch = (url: string | URL, init: RequestInit, ms: number) =>
+  fetch(url, { ...init, signal: AbortSignal.timeout(Math.max(1000, ms)) });
 
 /* ------------------------------------------------------------------ */
 /* Deepgram: nova-3-medical, keyterm prompting                          */
@@ -54,11 +99,11 @@ async function deepgram(audio: Uint8Array, mimeType: string, terms: string[]) {
     // Keyterms would otherwise be stored in Deepgram's usage records.
     url.searchParams.set("redact_usage", "true");
     for (const t of keyterms) url.searchParams.append("keyterm", t);
-    return fetch(url, {
+    return timedFetch(url, {
       method: "POST",
       headers: { Authorization: `Token ${key}`, "Content-Type": mimeType || "application/octet-stream" },
       body: audio as BodyInit,
-    });
+    }, 60_000);
   };
 
   let res = await send(terms);
@@ -93,24 +138,30 @@ async function deepgram(audio: Uint8Array, mimeType: string, terms: string[]) {
 
 const ASSEMBLYAI = "https://api.assemblyai.com/v2";
 
-async function assemblyai(audio: Uint8Array, terms: string[], context?: string) {
+/** AssemblyAI's current model; the only one that takes the context prompt. Medical Mode works with it. */
+const ASSEMBLYAI_MODEL = "assemblyai-stt-3-7";
+
+async function assemblyai(audio: Uint8Array, terms: string[], context: string | undefined, deadline: number) {
+  const left = () => deadline - Date.now();
   const key = requireEnv("ASSEMBLYAI_API_KEY");
   const auth = { authorization: key };
 
-  const up = await fetch(`${ASSEMBLYAI}/upload`, {
-    method: "POST",
-    headers: { ...auth, "content-type": "application/octet-stream" },
-    body: audio as BodyInit,
-  });
+  // Uploaded straight from memory; AssemblyAI deletes it when the transcript is deleted (below).
+  const up = await timedFetch(
+    `${ASSEMBLYAI}/upload`,
+    { method: "POST", headers: { ...auth, "content-type": "application/octet-stream" }, body: audio as BodyInit },
+    left()
+  );
   if (!up.ok) throw new PipelineError(`Speech-to-text failed (AssemblyAI upload ${up.status})`);
   const { upload_url } = (await up.json()) as { upload_url: string };
 
   const create = (withContext: boolean) =>
-    fetch(`${ASSEMBLYAI}/transcript`, {
+    timedFetch(`${ASSEMBLYAI}/transcript`, {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
       body: JSON.stringify({
         audio_url: upload_url,
+        speech_models: [ASSEMBLYAI_MODEL],
         language_code: "en",
         domain: "medical-v1", // Medical Mode
         // Keyterms (AssemblyAI's current name for word boost); at most 6 words a phrase.
@@ -118,7 +169,7 @@ async function assemblyai(audio: Uint8Array, terms: string[], context?: string) 
         // A short note about the dictation (supported by AssemblyAI's default model).
         ...(withContext && context ? { prompt: context } : {}),
       }),
-    });
+    }, left());
   let created = await create(true);
   // If the note isn't accepted together with keyterms, retry once without it.
   if (created.status === 400 && context) created = await create(false);
@@ -126,22 +177,21 @@ async function assemblyai(audio: Uint8Array, terms: string[], context?: string) 
   const { id } = (await created.json()) as { id: string };
 
   try {
-    // Leaves time for the AI steps within the route's 300 s limit on Vercel.
-    const deadline = Date.now() + 150_000;
-    while (Date.now() < deadline) {
+    while (left() > 1500) {
       await new Promise((r) => setTimeout(r, 1500));
-      const poll = await fetch(`${ASSEMBLYAI}/transcript/${id}`, { headers: auth });
+      const poll = await timedFetch(`${ASSEMBLYAI}/transcript/${id}`, { headers: auth }, left());
       if (!poll.ok) throw new PipelineError(`Speech-to-text failed (AssemblyAI ${poll.status})`);
       const t = (await poll.json()) as {
         status: string;
         text?: string | null;
         audio_duration?: number | null;
+        speech_model_used?: string | null;
         words?: { text?: string; confidence?: number }[] | null;
       };
       if (t.status === "completed") {
         return {
           transcript: t.text ?? "",
-          usage: usageRow("assemblyai:medical-v1", t.audio_duration ?? null),
+          usage: usageRow(`assemblyai:${t.speech_model_used ?? ASSEMBLYAI_MODEL}:medical-v1`, t.audio_duration ?? null),
           lowConfidence: lowWords((t.words ?? []).map((w) => ({ word: w.text ?? "", confidence: w.confidence ?? 1 }))),
         };
       }
@@ -150,7 +200,7 @@ async function assemblyai(audio: Uint8Array, terms: string[], context?: string) 
     throw new PipelineError("Speech-to-text timed out (AssemblyAI)", [], 504);
   } finally {
     // Delete the transcript and the uploaded audio from AssemblyAI straight away.
-    await fetch(`${ASSEMBLYAI}/transcript/${id}`, { method: "DELETE", headers: auth }).catch(() => {
+    await timedFetch(`${ASSEMBLYAI}/transcript/${id}`, { method: "DELETE", headers: auth }, 10_000).catch(() => {
       console.error("AssemblyAI: deleting transcript failed; it expires on their side by itself");
     });
   }

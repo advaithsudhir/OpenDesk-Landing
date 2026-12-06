@@ -5,6 +5,7 @@ import { getReportType, sectionKeys } from "@/config/report-types";
 import type { Suggestion } from "@/lib/pipeline/suggestions";
 import CaseView, { type CaseSection, type UnplacedItem } from "../../components/CaseView";
 import NoLab from "../../components/NoLab";
+import { BACKUP_MARK } from "@/lib/pipeline/stt";
 
 export const metadata = { title: "Case — OpenDesk" };
 
@@ -13,7 +14,7 @@ export default async function CasePage({ params }: { params: Promise<{ id: strin
   const { supabase, user, lab, role } = await getAppContext();
   if (!lab) return <NoLab />;
 
-  const [caseRes, sectionsRes, unplacedRes, membersRes, queue, blanksRes] = await Promise.all([
+  const [caseRes, sectionsRes, unplacedRes, membersRes, queue, blanksRes, backupRes] = await Promise.all([
     supabase
       .from("cases")
       .select("*") // "*": works before and after the report_type migration
@@ -40,6 +41,13 @@ export default async function CasePage({ params }: { params: Promise<{ id: strin
       .eq("accepted", true)
       .order("created_at", { ascending: false })
       .limit(300),
+    // Recordings on this case that the backup speech-to-text transcribed.
+    supabase
+      .from("ai_usage")
+      .select("id", { count: "exact", head: true })
+      .eq("case_id", id)
+      .eq("step", "transcription")
+      .like("model", `%${BACKUP_MARK}`),
   ]);
   if (!caseRes.data) notFound();
 
@@ -76,6 +84,7 @@ export default async function CasePage({ params }: { params: Promise<{ id: strin
   return (
     <CaseView
       caseInfo={caseRes.data}
+      backupRecordings={backupRes.error ? 0 : backupRes.count ?? 0}
       sections={sections}
       unplaced={(unplacedRes.data ?? []) as UnplacedItem[]}
       memberNames={memberNames}

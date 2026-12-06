@@ -111,6 +111,8 @@ export async function POST(request: Request) {
       case_id: caseId,
       status,
       sections: result.sections.map(publicSection),
+      // AssemblyAI failed; Deepgram transcribed this recording.
+      stt_backup: !!stt.usedBackup,
       unassigned: result.unassigned,
       // If a biopsy number was said and it isn't this case's, warn the doctor.
       biopsy_heard: result.biopsy.number,

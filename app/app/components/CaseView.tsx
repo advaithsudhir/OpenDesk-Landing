@@ -87,6 +87,7 @@ export default function CaseView({
   queue,
   labName,
   blankOptions,
+  backupRecordings = 0,
 }: {
   caseInfo: CaseInfo;
   sections: CaseSection[];
@@ -99,6 +100,8 @@ export default function CaseView({
   labName: string;
   /** Values this lab typed before for each template blank, e.g. { "[serosa]": ["smooth", "congested"] }. */
   blankOptions: Record<string, string[]>;
+  /** Recordings on this case transcribed by the backup speech-to-text. */
+  backupRecordings?: number;
 }) {
   const router = useRouter();
   const rt = getReportType(caseInfo.report_type);
@@ -189,6 +192,7 @@ export default function CaseView({
         unassigned: Unassigned[];
         biopsy_heard: string | null;
         biopsy_matches_case: boolean | null;
+        stt_backup?: boolean;
       }>("/api/dictate", { case_id: caseInfo.id, mode, section_key: target.kind === "section" ? target.key : null }, audio);
       const parts = [
         res.sections.length ? `Updated ${res.sections.map((s) => label(s.section_key)).join(", ")}.` : "No report text was heard.",
@@ -199,6 +203,7 @@ export default function CaseView({
       if (res.biopsy_matches_case === false) {
         parts.push(`You said biopsy ${res.biopsy_heard}, but this case is ${caseInfo.biopsy_no}. Check you're on the right case.`);
       }
+      if (res.stt_backup) parts.push("(Transcribed by the backup speech-to-text.)");
       setNotice(parts.join(" "));
       pendingFlash.current = res.sections.map((s) => s.section_key);
       if (res.sections[0]) lastChanged.current = res.sections[0].section_key;
@@ -535,6 +540,13 @@ export default function CaseView({
                 {busy === "accept-all" ? "Accepting…" : safe.length ? `Accept all safe (${safe.length})` : "Accept all safe"}
               </button>
             </div>
+          )}
+
+          {backupRecordings > 0 && (
+            <p className={styles.muted} style={{ fontSize: 13, margin: "8px 0 0" }}>
+              {backupRecordings === 1 ? "1 recording" : `${backupRecordings} recordings`} on this case used the backup speech-to-text
+              (the main one was unavailable). Check the wording a little more carefully.
+            </p>
           )}
 
           {caseInfo.edited_after_sending && (

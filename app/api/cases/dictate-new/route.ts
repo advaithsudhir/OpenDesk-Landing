@@ -87,6 +87,8 @@ export async function POST(request: Request) {
         already_exists: alreadyExists,
       },
       sections: result.sections.map(publicSection),
+      // AssemblyAI failed; Deepgram transcribed this recording.
+      stt_backup: !!stt.usedBackup,
       unassigned: result.unassigned,
     });
   } catch (err) {

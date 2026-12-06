@@ -16,6 +16,7 @@ import { buildSttTerms, estimateTokens, MAX_TERM_TOKENS, MAX_TERMS } from "../li
 import { detectSpecimen, KNOWLEDGE_PACK_STATUS, packKeyterms } from "../config/knowledge/histopathology/index.ts";
 import { aggregateEditRules, deidentify, diffEdits, findMishearings, formatExamples, pickExamples } from "../lib/pipeline/labLearning.ts";
 import { renderReview, REVIEW_PATH } from "./build-knowledge-review.mjs";
+import { BACKUP_MARK, transcribe } from "../lib/pipeline/stt.ts";
 import { applySuggestion, rebase, recheck, StaleSuggestionError } from "../lib/pipeline/suggestions.ts";
 
 const DAD_PATTERN = "^B\\d{3,5}/\\d{2}$";
@@ -480,6 +481,81 @@ test("template fill keeps unfilled blanks; a value that wasn't said is caught", 
   ]);
   assert.deepEqual(u.invented, ["congested"]);
 });
+
+/* ------------------------------------------------------------------ */
+console.log("Speech-to-text (network faked, nothing sent)");
+async function testAsync(name, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log(`  ✓ ${name}`);
+  } catch (err) {
+    failed++;
+    console.log(`  ✗ ${name}\n      ${String(err.message).split("\n").join("\n      ")}`);
+  }
+}
+const realFetch = globalThis.fetch;
+const realEnv = { ...process.env };
+const realError = console.error;
+const fakeStt = async (handler, fn) => {
+  const calls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    const call = { url: String(url), method: init.method ?? "GET", body: init.body };
+    calls.push(call);
+    const [status, json] = handler(call);
+    return new Response(JSON.stringify(json), { status, headers: { "content-type": "application/json" } });
+  };
+  Object.assign(process.env, { STT_PROVIDER: "assemblyai", ASSEMBLYAI_API_KEY: "test-key", DEEPGRAM_API_KEY: "test-key" });
+  console.error = () => {};
+  try {
+    return await fn(calls);
+  } finally {
+    globalThis.fetch = realFetch;
+    console.error = realError;
+    for (const k of ["STT_PROVIDER", "ASSEMBLYAI_API_KEY", "DEEPGRAM_API_KEY"]) {
+      if (k in realEnv) process.env[k] = realEnv[k];
+      else delete process.env[k];
+    }
+  }
+};
+const audio = new Uint8Array([1, 2, 3]);
+await testAsync("AssemblyAI: medical mode, keyterms, context note, word confidence; transcript deleted after", () =>
+  fakeStt(
+    (c) =>
+      c.url.endsWith("/upload") ? [200, { upload_url: "https://cdn/x" }]
+      : c.method === "POST" ? [200, { id: "t1" }]
+      : c.method === "DELETE" ? [200, {}]
+      : [200, { status: "completed", text: "Third toe.", audio_duration: 4.2, speech_model_used: "assemblyai-stt-3-7",
+          words: [{ text: "Third", confidence: 0.98 }, { text: "toe.", confidence: 0.3 }] }],
+    async (calls) => {
+      const r = await transcribe(audio, "audio/webm", ["third toe", "biopsy"], histopathology.sttContext);
+      const body = JSON.parse(calls.find((c) => c.url.endsWith("/transcript") && c.method === "POST").body);
+      assert.equal(body.domain, "medical-v1");
+      assert.deepEqual(body.speech_models, ["assemblyai-stt-3-7"]);
+      assert.deepEqual(body.keyterms_prompt, ["third toe", "biopsy"]);
+      assert.match(body.prompt, /Histopathology grossing and microscopy dictation, Indian English/);
+      assert.equal(r.transcript, "Third toe.");
+      assert.deepEqual(r.lowConfidence, [{ word: "toe.", confidence: 0.3 }]);
+      assert.equal(r.usedBackup, undefined);
+      assert.match(r.usage.model, /^assemblyai:/);
+      assert.ok(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/transcript/t1")), "transcript deleted");
+    }
+  )
+);
+await testAsync("AssemblyAI fails twice → Deepgram transcribes, marked as backup in ai_usage", () =>
+  fakeStt(
+    (c) =>
+      c.url.includes("assemblyai") ? [500, {}]
+      : [200, { metadata: { duration: 3 }, results: { channels: [{ alternatives: [{ transcript: "Third toe.", words: [] }] }] } }],
+    async (calls) => {
+      const r = await transcribe(audio, "audio/webm", ["third toe"], histopathology.sttContext);
+      assert.equal(calls.filter((c) => c.url.endsWith("/upload")).length, 2, "AssemblyAI tried twice");
+      assert.equal(r.usedBackup, true);
+      assert.equal(r.transcript, "Third toe.");
+      assert.ok(r.usage.model.startsWith("deepgram:") && r.usage.model.endsWith(BACKUP_MARK), r.usage.model);
+    }
+  )
+);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;
