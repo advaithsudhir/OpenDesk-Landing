@@ -18,6 +18,7 @@ import CaseQueue, { QUEUE_SEARCH_ID } from "./CaseQueue";
 import { ChevronLeft, MicIcon } from "./Icons";
 import ProcessingSheet from "./ProcessingSheet";
 import RecordingSheet, { type Mode } from "./RecordingSheet";
+import { unlockAudio } from "@/lib/app/micLevel";
 import ShortcutHelp from "./ShortcutHelp";
 import VersionsSheet from "./VersionsSheet";
 
@@ -596,7 +597,10 @@ export default function CaseView({
             <p className={`${styles.notice} ${styles.noticeAmber}`}>Edited after sending. The emailed report no longer matches this case.</p>
           )}
 
-          <button type="button" className={`${styles.button} ${styles.buttonBlock}`} style={{ marginTop: 16 }} onClick={() => setRecording({ kind: "case" })}>
+          <button type="button" className={`${styles.button} ${styles.buttonBlock}`} style={{ marginTop: 16 }} onClick={() => {
+              unlockAudio();
+              setRecording({ kind: "case" });
+            }}>
             <MicIcon />
             Dictate
           </button>
@@ -721,7 +725,10 @@ export default function CaseView({
                               >
                                 Versions
                               </button>
-                              <button type="button" className={styles.textButton} onClick={() => setRecording({ kind: "section", key })} aria-label={`Dictate ${label(key)}`}>
+                              <button type="button" className={styles.textButton} onClick={() => {
+                                unlockAudio();
+                                setRecording({ kind: "section", key });
+                              }} aria-label={`Dictate ${label(key)}`}>
                                 <MicIcon size={20} />
                               </button>
                             </span>

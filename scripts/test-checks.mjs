@@ -18,6 +18,7 @@ import { aggregateEditRules, deidentify, diffEdits, findMishearings, formatExamp
 import { renderReview, REVIEW_PATH } from "./build-knowledge-review.mjs";
 import { BACKUP_MARK, transcribe } from "../lib/pipeline/stt.ts";
 import { loadLabContext } from "../lib/pipeline/server.ts";
+import { levelFromRms, SilenceWatch } from "../lib/app/micLevel.ts";
 import { applySuggestion, rebase, recheck, StaleSuggestionError } from "../lib/pipeline/suggestions.ts";
 
 const DAD_PATTERN = "^B\\d{3,5}/\\d{2}$";
@@ -557,6 +558,27 @@ await testAsync("AssemblyAI fails twice → Deepgram transcribes, marked as back
     }
   )
 );
+
+/* ------------------------------------------------------------------ */
+console.log("Recording level bar");
+test("decibel scale: silence 0, quiet voice clearly visible, normal speech high", () => {
+  assert.equal(levelFromRms(0), 0);
+  assert.ok(levelFromRms(0.0005) < 0.05, "background hiss stays flat");
+  const quietVoice = 0.0144; // about −37 dB
+  assert.ok(levelFromRms(quietVoice) > 0.4 && quietVoice * 4 < 0.1, "the old rms × 4 showed a quiet voice at under 10%");
+  assert.ok(levelFromRms(0.072) > 0.7, "normal speech");
+  assert.equal(levelFromRms(1), 1);
+});
+test("'can't hear you' after 3 s of quiet; speaking or resuming starts the count again", () => {
+  const w = new SilenceWatch(3000, 0);
+  assert.equal(w.update(0, 2999), false);
+  assert.equal(w.update(0, 3000), true);
+  assert.equal(w.update(0.6, 3100), false, "speaking clears it");
+  assert.equal(w.update(0.1, 6000), false);
+  assert.equal(w.update(0.1, 6100), true);
+  w.reset(7000); // resumed after a pause
+  assert.equal(w.update(0, 9000), false);
+});
 
 /* ------------------------------------------------------------------ */
 console.log("Another lab's examples never reach this lab's AI");

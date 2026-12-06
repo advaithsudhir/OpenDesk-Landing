@@ -8,6 +8,7 @@ import { keyLabel, useHoldToTalk } from "@/lib/app/holdToTalk";
 import styles from "../ui.module.css";
 import { ChevronRight, PlusIcon } from "./Icons";
 import NewCaseFlow from "./NewCaseFlow";
+import { unlockAudio } from "@/lib/app/micLevel";
 
 export type { CaseRow };
 
@@ -81,7 +82,11 @@ export default function CasesScreen({
     <main className={styles.page}>
       <div className={styles.topBar}>
         <span className={styles.labName}>{labName}</span>
-        <button type="button" className={styles.iconButton} onClick={() => setNewCase(true)} aria-label="New case">
+        <button type="button" className={styles.iconButton} onClick={() => {
+            unlockAudio();
+            setNewCase(true);
+          }}
+          aria-label="New case">
           <PlusIcon />
         </button>
       </div>

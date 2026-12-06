@@ -5,6 +5,7 @@
 // to process. The key is a setting of this computer (localStorage).
 
 import { useEffect, useRef, useState } from "react";
+import { unlockAudio } from "./micLevel";
 
 const STORAGE_KEY = "opendesk.holdToTalkKey";
 export const DEFAULT_HOLD_KEY = "Space";
@@ -55,6 +56,7 @@ export function useHoldToTalk(enabled: boolean, onPress: () => void, onRelease: 
       e.preventDefault(); // Space would otherwise scroll or press a focused button
       if (held.current) return;
       held.current = true;
+      unlockAudio(); // during the key press, so the level bar can run
       press.current();
     };
     const up = (e: KeyboardEvent) => {

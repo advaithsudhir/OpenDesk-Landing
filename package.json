@@ -14,7 +14,8 @@
     "test:checks": "tsx scripts/test-checks.mjs",
     "test:real-db": "tsx --env-file=.env.local scripts/test-real-db.mjs",
     "knowledge:review": "tsx scripts/build-knowledge-review.mjs",
-    "test:db-rules": "tsx scripts/test-db-rules.mjs"
+    "test:db-rules": "tsx scripts/test-db-rules.mjs",
+    "test:mic": "node scripts/test-mic-level.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.15.0",

@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import styles from "../ui.module.css";
 import Sheet from "./Sheet";
+import { createMeter, SilenceWatch, unlockAudio, type Meter } from "@/lib/app/micLevel";
 
 export type Mode = "replace" | "append";
 
@@ -63,14 +64,20 @@ export default function RecordingSheet({
   const [phase, setPhase] = useState<"starting" | "recording" | "paused" | "error">("starting");
   const [error, setError] = useState<string | null>(null);
   const [elapsed, setElapsed] = useState(0);
-  const [level, setLevel] = useState(0);
+  // Level bar: drawn straight into the DOM each frame (no re-render).
+  const fillRef = useRef<HTMLDivElement | null>(null);
+  const meterRef = useRef<Meter | null>(null);
+  const watchRef = useRef(new SilenceWatch(3000));
+  /** No sound for 3 s while recording. */
+  const [quiet, setQuiet] = useState(false);
+  /** The level can't be read until a tap starts audio (some phones). */
+  const [needsTap, setNeedsTap] = useState(false);
   const [mode, setMode] = useState<Mode>(defaultMode ?? "replace");
   const [attempt, setAttempt] = useState(0);
 
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
   const rafRef = useRef<number | null>(null);
   const tickRef = useRef<number | null>(null);
   const clockRef = useRef({ startedAt: 0, banked: 0, running: false });
@@ -89,10 +96,10 @@ export default function RecordingSheet({
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
     if (tickRef.current) window.clearInterval(tickRef.current);
     rafRef.current = tickRef.current = null;
+    meterRef.current?.stop();
+    meterRef.current = null;
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
-    audioCtxRef.current?.close().catch(() => {});
-    audioCtxRef.current = null;
   }, []);
 
   // Start recording when the sheet opens (and on "Try again").
@@ -145,28 +152,38 @@ export default function RecordingSheet({
       clockRef.current = { startedAt: performance.now(), banked: 0, running: true };
       setPhase("recording");
 
-      // Live sound level, so the doctor can see it's hearing them.
-      try {
-        const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        const ctx = new Ctx();
-        audioCtxRef.current = ctx;
-        ctx.resume().catch(() => {});
-        const analyser = ctx.createAnalyser();
-        analyser.fftSize = 1024;
-        ctx.createMediaStreamSource(stream).connect(analyser);
-        const buf = new Uint8Array(analyser.fftSize);
-        const draw = () => {
-          analyser.getByteTimeDomainData(buf);
-          let sum = 0;
-          for (const v of buf) sum += ((v - 128) / 128) ** 2;
-          const rms = Math.sqrt(sum / buf.length);
-          setLevel(clockRef.current.running ? Math.min(1, rms * 4) : 0);
-          rafRef.current = requestAnimationFrame(draw);
-        };
-        draw();
-      } catch {
-        // The level bar is a nicety; recording works without it.
-      }
+      // Live sound level of the stream being recorded, so the doctor can see
+      // it's hearing them (and is warned if it hears nothing for 3 s).
+      const meter = createMeter(stream);
+      meterRef.current = meter;
+      watchRef.current.reset(performance.now());
+      let shown = 0;
+      let wasQuiet = false;
+      let wasLocked = false;
+      const frame = () => {
+        try {
+          const now = performance.now();
+          const recording = clockRef.current.running;
+          const level = meter ? meter.read() : null;
+          const locked = !!meter && level === null;
+          if (locked !== wasLocked) setNeedsTap((wasLocked = locked));
+          let isQuiet = false;
+          if (level === null || !recording) {
+            shown = 0;
+            watchRef.current.reset(now); // paused, or can't tell yet
+          } else {
+            // Rise at once, fall gently, so speech reads as a moving bar.
+            shown = Math.max(level, shown * 0.88);
+            isQuiet = watchRef.current.update(level, now);
+          }
+          if (isQuiet !== wasQuiet) setQuiet((wasQuiet = isQuiet));
+          if (fillRef.current) fillRef.current.style.width = `${Math.round(shown * 100)}%`;
+        } catch {
+          // keep the loop alive
+        }
+        rafRef.current = requestAnimationFrame(frame);
+      };
+      frame();
 
       tickRef.current = window.setInterval(() => {
         const s = seconds();
@@ -229,6 +246,7 @@ export default function RecordingSheet({
       setPhase("paused");
     } else if (r.state === "paused") {
       r.resume();
+      watchRef.current.reset(performance.now());
       c.startedAt = performance.now();
       c.running = true;
       setPhase("recording");
@@ -281,6 +299,7 @@ export default function RecordingSheet({
             className={`${styles.button} ${styles.buttonBlock}`}
             style={{ marginTop: 16 }}
             onClick={() => {
+              unlockAudio();
               setError(null);
               setPhase("starting");
               setAttempt((a) => a + 1);
@@ -295,8 +314,25 @@ export default function RecordingSheet({
             {mmss(elapsed)}
           </div>
           <div className={styles.levelTrack} aria-hidden="true">
-            <div className={styles.levelFill} style={{ width: `${Math.round(level * 100)}%` }} />
+            <div ref={fillRef} className={styles.levelFill} style={{ width: "0%" }} />
           </div>
+          {needsTap && phase === "recording" && (
+            <button
+              type="button"
+              className={styles.textButton}
+              onClick={() => {
+                unlockAudio();
+                meterRef.current?.resume();
+              }}
+            >
+              Tap to show the sound level
+            </button>
+          )}
+          {quiet && phase === "recording" && !needsTap && (
+            <p className={`${styles.notice} ${styles.noticeAmber}`} role="alert" style={{ margin: 0 }}>
+              Can&apos;t hear you — check the microphone.
+            </p>
+          )}
           <p className={styles.srOnly} role="status">
             {phase === "starting" ? "Starting the microphone" : phase === "paused" ? "Paused" : "Recording"}
           </p>
