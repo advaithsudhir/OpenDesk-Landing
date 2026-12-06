@@ -5,7 +5,7 @@ import { paper, ink, stone, sage, fraunces, publicSans } from "../theme";
 export const metadata = { title: "Privacy — OpenDesk" };
 
 /** Shown as the contact for data requests. Leave empty to show the fallback wording. */
-const CONTACT_EMAIL = "";
+const CONTACT_EMAIL = "advaithsudhir@gmail.com";
 
 const UPDATED = "6 December 2026";
 

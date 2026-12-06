@@ -683,7 +683,7 @@ test("test and corrected reports say so in the body too", () => {
   assert.match(e.html, /Corrected report: this replaces the report sent earlier/);
   assert.equal(e.subject, "[TEST] B1/26 (Corrected)");
 });
-test("Copy for HODO: headings and bold diagnosis as HTML, plain-text fallback", () => {
+test("Copy report: headings and bold diagnosis as HTML, plain-text fallback", () => {
   assert.match(reportSectionsHtml(parts), /^<p[^>]*><strong>Clinical details<\/strong><br>Swelling, 2 months\.<\/p>/);
   assert.match(reportSectionsHtml(parts), /<strong>Epidermal inclusion cyst/);
   assert.equal(reportSectionsText(parts).split("\n\n")[0], "Clinical details\nSwelling, 2 months.");

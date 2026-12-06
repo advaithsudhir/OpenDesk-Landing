@@ -1,4 +1,4 @@
-// Real-browser test of Copy for HODO (lib/app/copyReport.ts): copies a
+// Real-browser test of Copy report (lib/app/copyReport.ts): copies a
 // made-up report from a tap/click, then reads the clipboard back and checks
 // the rich text (headings, bold diagnosis) and the plain-text version.
 // Desktop and an emulated phone; also the fallback for browsers without
@@ -27,7 +27,7 @@ const bundle = (
   })
 ).outputFiles[0].text;
 
-const PAGE = `<!doctype html><button id="copy" style="width:200px;height:80px">Copy for HODO</button>
+const PAGE = `<!doctype html><button id="copy" style="width:200px;height:80px">Copy report</button>
 <div id="paste" contenteditable="true" style="min-height:100px"></div><script>${bundle}</script>`;
 
 let passed = 0;
@@ -72,7 +72,7 @@ async function run(device, { noClipboardItem = false } = {}) {
       for (const item of items) for (const type of item.types) out[type] = await (await item.getType(type)).text();
       return out;
     });
-    // Paste into an editor, like HODO's: the bold diagnosis survives.
+    // Paste into a rich-text editor: the bold diagnosis survives.
     await page.focus("#paste");
     await page.keyboard.press("Control+V");
     const pasted = await page.evaluate(() => document.getElementById("paste").innerHTML);
@@ -92,7 +92,7 @@ const check = ({ how, clip, pasted }) => {
   assert.match(pasted, /<(strong|b)[^>]*>Epidermal inclusion cyst/, "pasted into an editor, the diagnosis is bold");
 };
 
-console.log("Copy for HODO");
+console.log("Copy report");
 await test("desktop: rich text with headings and bold diagnosis, plus plain text", async () => check(await run(null)));
 await test("phone (emulated Pixel 7, tap): the same", async () => check(await run("Pixel 7")));
 await test("older browser without ClipboardItem: the fallback still copies rich text", async () => check(await run(null, { noClipboardItem: true })));

@@ -1,4 +1,4 @@
-// The report as it is emailed and copied (Copy for HODO). Pure functions,
+// The report as it is emailed and copied (Copy report). Pure functions,
 // used on the server (email) and in the browser (copy): no Node APIs here.
 // No patient details exist in a case; the report is the biopsy number and
 // the sections, in report order, with the bold sections (Diagnosis) bold.
@@ -29,7 +29,7 @@ const FONT = "font-family: Arial, Helvetica, sans-serif;";
 
 /**
  * The sections as simple HTML (headings bold, bold sections bold), for
- * pasting into another editor (HODO) and inside the email.
+ * pasting into another editor (Copy report) and inside the email.
  */
 export function reportSectionsHtml(sections: ReportSection[]): string {
   return sections
@@ -43,7 +43,7 @@ export function reportSectionsHtml(sections: ReportSection[]): string {
     .join("\n");
 }
 
-/** The sections as plain text (Copy for HODO's fallback, and the email's text part). */
+/** The sections as plain text (Copy report's plain-text fallback, and the email's text part). */
 export function reportSectionsText(sections: ReportSection[]): string {
   return sections.map((s) => `${s.label}\n${s.text}`).join("\n\n");
 }

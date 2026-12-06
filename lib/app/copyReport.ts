@@ -1,4 +1,4 @@
-// Copy for HODO: puts the report on the clipboard as rich text (headings and
+// Copy report: puts the report on the clipboard as rich text (headings and
 // bold diagnosis survive pasting into another editor) with a plain-text
 // version alongside. Call it from a tap or click.
 

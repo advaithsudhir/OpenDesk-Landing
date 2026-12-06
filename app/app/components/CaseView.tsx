@@ -447,16 +447,16 @@ export default function CaseView({
     }
   };
 
-  /* ---------- Copy for HODO ---------- */
+  /* ---------- Copy report ---------- */
 
   const [copied, setCopied] = useState(false);
-  const copyForHodo = async () => {
+  const copyReportText = async () => {
     const parts = reportSections(rt, Object.fromEntries(sections.map((x) => [x.section_key, x.text])));
     if (!parts.length) return setNotice("There's no report text to copy yet.");
     try {
       const how = await copyReport(reportSectionsHtml(parts), reportSectionsText(parts));
       setCopied(true);
-      setNotice(how === "rich" ? "Copied. Paste it into HODO." : "Copied as plain text (this browser can't copy formatting).");
+      setNotice(how === "rich" ? "Copied. Paste it wherever you need the report." : "Copied as plain text (this browser can't copy formatting).");
       window.setTimeout(() => setCopied(false), 2500);
     } catch {
       setError("Couldn't copy. Allow clipboard access for this site, or select the text and copy it.");
@@ -949,8 +949,8 @@ export default function CaseView({
                     ? `Sent${lastSend ? ` ${new Date(lastSend.sent_at).toLocaleString()}` : ""}.`
                     : "Emails the report to the lab's report email.")}
           </p>
-          <button type="button" className={`${styles.textButton} ${styles.buttonBlock}`} style={{ width: "100%" }} onClick={copyForHodo}>
-            {copied ? "Copied ✓" : "Copy for HODO"}
+          <button type="button" className={`${styles.textButton} ${styles.buttonBlock}`} style={{ width: "100%" }} onClick={copyReportText}>
+            {copied ? "Copied ✓" : "Copy report"}
           </button>
         </div>
       </div>
