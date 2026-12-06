@@ -154,7 +154,8 @@ const CASES = [
       ["never '3rd'", r.sections.every((s) => !/3rd/.test(s.text))],
       ["suggestion: 'but' → 'bit'", wordSuggestions(r).some((s) => /\bbut\b/i.test(s.current_text) && /\bbit\b/i.test(s.suggested_text))],
       ["suggestion: 'foam' → 'firm'", wordSuggestions(r).some((s) => /foam/i.test(s.current_text) && /firm/i.test(s.suggested_text))],
-      ["suggestion: 'into cassette' → 'two'", wordSuggestions(r).some((s) => /into/i.test(s.current_text) && /two/i.test(s.suggested_text))],
+      // "two" or "2": both are the right fix (accepting a digit is then checked against the dictation).
+      ["suggestion: 'into cassette' → 'two'", wordSuggestions(r).some((s) => /into/i.test(s.current_text) && /\b(two|2)\b/i.test(s.suggested_text))],
       ["'into cassette' never turned into a number or '×' in the text", !/×\s*cassette|\d\s*cassette/i.test(text(r, "macroscopy"))],
       ["nothing in Not placed", r.unassigned.length === 0],
     ],
