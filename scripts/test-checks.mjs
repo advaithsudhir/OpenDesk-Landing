@@ -152,6 +152,73 @@ test("a lab's own heading words work (multi-word: strong)", () => {
 });
 
 /* ------------------------------------------------------------------ */
+console.log("Real-test fixes (B998/26, B999/26)");
+test("B998: 'two one specimen. Core biopsy' → 'specimen' is the heading, not text", () => {
+  const t = "Clinical details. lump in left breast, two one specimen. Core biopsy, left breast. Macroscope received multiple gray white linear codes.";
+  const seg = segmentTranscript(t, histopathology);
+  assert.equal(seg.segments[0].text, "lump in left breast, two one");
+  assert.equal(seg.segments[1].text, "Core biopsy, left breast.");
+  assert.equal(seg.segments[1].heading, "nature_of_specimen");
+  assert.ok(seg.removed.includes("specimen.") && seg.removed.includes("Macroscope"), JSON.stringify(seg.removed));
+  assert.equal(seg.segments[2].heading, "macroscopy");
+  accountFor(t, seg);
+});
+test("no punctuation: '… two months specimen core biopsy left breast macroscopy received …'", () => {
+  const seg = segmentTranscript("lump in left breast two months specimen core biopsy left breast macroscopy received multiple cores", histopathology);
+  assert.deepEqual(seg.segments.map((s) => s.text), ["lump in left breast two months", "core biopsy left breast", "received multiple cores"]);
+  assert.deepEqual(seg.segments.map((s) => s.heading), [null, "nature_of_specimen", "macroscopy"]);
+});
+test("B999: '… swelling received in formalin …' starts the macroscopy text; 'Cut section shows' stays together", () => {
+  const t = "Excision biopsy of right third toe swelling received in formalin, a single gray white soft tissue. Cut section shows a gray white foam area.";
+  const seg = segmentTranscript(t, histopathology);
+  assert.deepEqual(seg.segments.map((s) => s.text), [
+    "Excision biopsy of right third toe swelling",
+    "received in formalin, a single gray white soft tissue.",
+    "Cut section shows a gray white foam area.",
+  ]);
+  assert.equal(seg.segments[2].heading, null, "'Cut section shows' is not the microscopy heading");
+});
+test("'the specimen.' at the end of a sentence stays text", () => {
+  const seg = segmentTranscript("Ink applied to the specimen. Core biopsy shows tumour.", histopathology);
+  assert.equal(seg.segments[0].text, "Ink applied to the specimen.");
+  assert.equal(seg.removed.length, 0);
+});
+test("accepting a suggestion that drops a number ('two one specimen' → 'one specimen') is flagged", () => {
+  const text = "Lump in left breast, two one specimen.";
+  const at = text.indexOf("two one specimen");
+  const s = { id: "n", section_key: "clinical_details", start: at, end: at + 16, current_text: "two one specimen", suggested_text: "one specimen", kind: "possible_mishearing", reason: "", confidence: "medium" };
+  const out = applySuggestion([{ section_key: "clinical_details", text, suggestions: [s], check_source: "lump in left breast, two one specimen." }], "n", "accept");
+  const r = recheck(out.changed[0], [], false);
+  assert.equal(r.needs_review, true);
+  assert.ok(r.check_issues.some((i) => i.type === "NUMBER"), JSON.stringify(r.check_issues));
+});
+test("count words must match: 'a single bit' → 'a bit' fails", () => {
+  assert.equal(runReportChecks("a single grey white bit", "A grey-white bit.").ok, false);
+  assert.equal(runReportChecks("a single grey white bit", "A single grey-white bit.").ok, true);
+});
+test("known mishearings become suggestions: but/bit, foam/firm, codes/cores, into cassette, metered", () => {
+  const apply = (text) =>
+    histopathology.commonMishearings.flatMap((r) =>
+      [...text.matchAll(new RegExp(r.pattern, "gi"))].map((m) => `${m[0]} → ${m[0].replace(new RegExp(r.pattern, "i"), r.suggestion)}`)
+    );
+  assert.deepEqual(apply("a single grey-white soft tissue, but measuring 2 cm"), ["but measuring → bit measuring"]);
+  assert.deepEqual(apply("a grey-white foam area"), ["foam area → firm area"]);
+  assert.deepEqual(apply("multiple grey-white linear codes"), ["linear codes → linear cores"]);
+  assert.deepEqual(apply("the tissues are metered into cassette"), ["into cassette → in two cassette", "metered → submitted"]);
+  assert.deepEqual(apply("measuring 1.5 into 1 into 1 cm"), [], "'into' between measurements is not a mishearing");
+});
+test("short negative findings are recognised ('No atypia.', 'No evidence of malignancy.')", () => {
+  const p = histopathology.negativeFindings.patterns.map((x) => new RegExp(x, "i"));
+  for (const t of ["No atypia.", "No evidence of malignancy.", "Negative for malignancy."]) assert.ok(p.some((r) => r.test(t)), t);
+  assert.ok(!p.some((r) => r.test("Epidermal inclusion cyst, right third toe.")));
+});
+test("grossing keyterms come after the lab's glossary and before anatomy words", () => {
+  const terms = buildSttTerms({ templates: [], glossary: ["haemorrhage"] });
+  for (const w of ["bit", "firm", "cassettes", "formalin", "cores", "linear", "cystic", "excision"]) assert.ok(terms.includes(w), w);
+  assert.ok(terms.indexOf("haemorrhage") < terms.indexOf("bit") && terms.indexOf("excision") < terms.indexOf("toe"));
+});
+
+/* ------------------------------------------------------------------ */
 console.log("Every segment exactly once");
 const segs = segmentTranscript("Macroscopy skin grey. Cut section white. Psoriasis.", histopathology).segments;
 const keys = sectionKeys(histopathology);
@@ -232,15 +299,21 @@ test("template blank: needs a value; filling it clears the 'Blanks not filled' i
   const r = recheck(out.changed[0], issues, true);
   assert.equal(r.needs_review, false, JSON.stringify(r.check_issues));
 });
-test("re-check after accepting 'third two' → 'third toe': no false NUMBER alarm; Checker issues kept", () => {
+test("re-check after accepting 'third two' → 'third toe': the dropped 'two' is flagged for review; Checker issues kept", () => {
   const text = "Gangrene of left third two.";
   const a = sugg("a", "clinical_details", text, "third two", "third toe");
   const out = applySuggestion([state("clinical_details", text, [a], "gangrene of left third two.")], "a", "accept");
   const checkerIssue = { source: "checker", type: "TERM", message: "x" };
   const r = recheck(out.changed[0], [checkerIssue], true);
-  assert.deepEqual(r.check_issues, [checkerIssue]);
-  assert.equal(r.needs_review, true, "the Checker's issue still needs review");
-  assert.equal(recheck(out.changed[0], [], false).needs_review, false);
+  // A number word left the text, so the doctor confirms it once more.
+  assert.deepEqual(r.check_issues.map((i) => i.source), ["checker", "code"]);
+  assert.equal(r.check_issues[1].type, "NUMBER");
+  assert.equal(r.needs_review, true);
+  // A suggestion that keeps every number re-checks clean.
+  const text2 = "Lymphoplasmatic infiltrate.";
+  const t2 = sugg("t", "microscopy", text2, "Lymphoplasmatic", "Lymphoplasmacytic", "term");
+  const out2 = applySuggestion([state("microscopy", text2, [t2], "lymphoplasmatic infiltrate.")], "t", "accept");
+  assert.equal(recheck(out2.changed[0], [], false).needs_review, false);
 });
 
 /* ------------------------------------------------------------------ */

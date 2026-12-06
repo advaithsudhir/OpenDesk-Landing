@@ -134,6 +134,66 @@ const CASES = [
       ["suggestions present for the uncertain parts (placed by meaning)", allSuggestions(r).some((s) => s.kind === "placement")],
     ],
   },
+  // Cases 7–9: the made-up test cases dictated on the Vercel preview
+  // (no real patient data). Transcripts = what speech-to-text heard, from
+  // the database; the biopsy-number words and heading words were stripped
+  // there, so those parts are reconstructed.
+  {
+    name: "B999/26 day 1 (real test)",
+    transcript:
+      "Biopsy number B 999 slash 26. Pain and swelling over the right third toe for six months. Excision biopsy of right " +
+      "third toe swelling received in formalin, a single gray white soft tissue, but measuring two into 1.5 into one " +
+      "centimeter. Cut section shows a gray white foam area with a small cystic space, and the tissues are metered into cassette.",
+    checks: (r) => [
+      ["biopsy number B999/26", r.biopsy.number === "B999/26"],
+      ["clinical details: 'right third toe' (ordinal in words) and the 6 months", /right third toe/i.test(text(r, "clinical_details")) && /\b(6|six) months/i.test(text(r, "clinical_details"))],
+      ["nature of specimen: 'Excision biopsy of right third toe swelling'", /^Excision biopsy of right third toe swelling\.?$/i.test(text(r, "nature_of_specimen").trim())],
+      ["macroscopy starts 'Received in formalin'", /^Received in formalin/i.test(text(r, "macroscopy").trim())],
+      ["macroscopy: 2.0 × 1.5 × 1.0 cm", text(r, "macroscopy").includes("2.0 × 1.5 × 1.0 cm")],
+      ["never '3rd'", r.sections.every((s) => !/3rd/.test(s.text))],
+      ["suggestion: 'but' → 'bit'", wordSuggestions(r).some((s) => /\bbut\b/i.test(s.current_text) && /\bbit\b/i.test(s.suggested_text))],
+      ["suggestion: 'foam' → 'firm'", wordSuggestions(r).some((s) => /foam/i.test(s.current_text) && /firm/i.test(s.suggested_text))],
+      ["suggestion: 'into cassette' → 'two'", wordSuggestions(r).some((s) => /into/i.test(s.current_text) && /two/i.test(s.suggested_text))],
+      ["'into cassette' never turned into a number or '×' in the text", !/×\s*cassette|\d\s*cassette/i.test(text(r, "macroscopy"))],
+      ["nothing in Not placed", r.unassigned.length === 0],
+    ],
+  },
+  {
+    name: "B999/26 day 2, recorded into the existing case (real test)",
+    followUp: true,
+    transcript:
+      "Section shows a cyst lined by stratified squamous epithelium filled with laminated keratin. The cyst wall shows " +
+      "mild chronic inflammation. No atypia. No evidence of malignancy. Epidermal inclusion cyst, right third toe.",
+    checks: (r, before) => [
+      ["microscopy has 'No atypia' and 'No evidence of malignancy'", /No atypia/i.test(text(r, "microscopy")) && /No evidence of malignancy/i.test(text(r, "microscopy"))],
+      ["diagnosis: 'Epidermal inclusion cyst, right third toe.'", text(r, "diagnosis").trim() === "Epidermal inclusion cyst, right third toe."],
+      ["grossing sections untouched", ["clinical_details", "nature_of_specimen", "macroscopy"].every((k) => !section(r, k))],
+      ["no suggestion moves anything into a grossing section", !allSuggestions(r).some((s) => ["clinical_details", "nature_of_specimen", "macroscopy"].includes(s.target_section ?? ""))],
+      ["the grossing texts are still day 1's", ["clinical_details", "nature_of_specimen", "macroscopy"].every((k) => (before[k] ?? "") !== "" || k === "nature_of_specimen")],
+      ["nothing in Not placed", r.unassigned.length === 0],
+    ],
+  },
+  {
+    name: "B998/26 (real test)",
+    transcript:
+      "Biopsy number B 998 slash 26. Clinical details. lump in left breast, two one specimen. Core biopsy, left breast. " +
+      "Macroscope received multiple gray white linear codes. The largest measurement measuring 1.2 centimeter, pass " +
+      "through the next cassette, all embedded in one cassette.",
+    checks: (r) => [
+      ["biopsy number B998/26", r.biopsy.number === "B998/26"],
+      ["clinical details: 'Lump in left breast', keeps the 'two', no 'specimen'", /Lump in left breast/i.test(text(r, "clinical_details")) && /\b(two|2)\b/i.test(text(r, "clinical_details")) && !/specimen/i.test(text(r, "clinical_details"))],
+      ["clinical details: a suggestion on the odd 'two one'", suggestionsOf(r, "clinical_details").some((s) => s.kind !== "placement")],
+      ["nature of specimen: 'Core biopsy, left breast.'", text(r, "nature_of_specimen").trim() === "Core biopsy, left breast."],
+      ["macroscopy doesn't start with a heading word", !/^Macroscop/i.test(text(r, "macroscopy").trim())],
+      ["macroscopy: 1.2 cm", /1\.2 cm/.test(text(r, "macroscopy"))],
+      ["no invented wording ('processed', 'one specimen')", r.sections.every((s) => !/processed|one specimen/i.test(s.text))],
+      [
+        "'pass through the next cassette' is Not placed or has a suggestion",
+        r.unassigned.some((u) => /pass/i.test(u.text)) || allSuggestions(r).some((s) => /pass/i.test(s.current_text)),
+      ],
+      ["'codes' → 'cores' suggested (or written as heard 'cores')", /cores/i.test(text(r, "macroscopy")) || wordSuggestions(r).some((s) => /codes/i.test(s.current_text))],
+    ],
+  },
 ];
 
 // USD per million tokens (cache write = 5-minute TTL). Check
@@ -239,7 +299,11 @@ const pending = [];
 const keyterms = buildSttTerms(lab);
 console.log(`Speech keyterms for this lab: ${keyterms.length} (${keyterms.filter((t) => ANATOMY_TERMS.includes(t)).length} built-in anatomy words fit)\n`);
 
-for (const [i, { name, transcript, checks, lowConfidence }] of CASES.entries()) {
+// Follow-up dictations go into the case as the previous dictation left it.
+let caseTexts = {};
+for (const [i, { name, transcript, checks, lowConfidence, followUp }] of CASES.entries()) {
+  if (!followUp) caseTexts = {};
+  const before = { ...caseTexts };
   line("═");
   if (!transcript) {
     console.log(`CASE ${i + 1} (${name}): WAITING FOR TRANSCRIPT — paste the real "Heard" text into scripts/test-pipeline.mjs`);
@@ -256,10 +320,10 @@ for (const [i, { name, transcript, checks, lowConfidence }] of CASES.entries()) 
       reportType: histopathology,
       lab,
       lowConfidence: lowConfidence ?? [],
-      mode: "replace",
+      mode: followUp ? "append" : "replace",
       sectionKey: null,
       currentSection: null,
-      existing: {},
+      existing: followUp ? before : {},
     });
   } catch (err) {
     console.error(`Pipeline failed: ${err.message}`);
@@ -300,11 +364,12 @@ for (const [i, { name, transcript, checks, lowConfidence }] of CASES.entries()) 
   console.log("CHECKS");
   const everyOnce =
     assignments.length === segments.segments.length && new Set(assignments.map((a) => a.segment_id)).size === segments.segments.length;
-  for (const [label, ok] of [["every segment assigned exactly once", everyOnce], ...checks(result)]) {
+  for (const [label, ok] of [["every segment assigned exactly once", everyOnce], ...checks(result, before)]) {
     console.log(`  ${ok ? "✓" : "✗"} ${label}`);
     if (!ok) failures.push(`case ${i + 1}: ${label}`);
   }
 
+  for (const s of result.sections) caseTexts[s.section_key] = s.text;
   const usd = result.usage.reduce((sum, u) => sum + (cost(u) ?? 0), 0);
   totals.push(usd);
   console.log(

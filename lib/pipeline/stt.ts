@@ -28,9 +28,9 @@ export async function transcribe(
   terms: string[]
 ): Promise<Transcription> {
   const cleanTerms = [...new Set(terms.map((t) => t.trim()).filter(Boolean))].slice(0, 100);
-  return sttProvider() === "deepgram"
-    ? deepgram(audio, mimeType, cleanTerms)
-    : assemblyai(audio, cleanTerms);
+  const result = sttProvider() === "deepgram" ? await deepgram(audio, mimeType, cleanTerms) : await assemblyai(audio, cleanTerms);
+  result.usage.low_confidence_words = result.lowConfidence.length;
+  return result;
 }
 
 /* ------------------------------------------------------------------ */

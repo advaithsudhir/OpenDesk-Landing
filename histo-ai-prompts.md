@@ -112,7 +112,15 @@ The pathologist may say the biopsy number, usually first. Give the id of the seg
 TEMPLATES:
 When the pathologist says a template's phrase (e.g. "routine appendix") and then values for its blanks ("length six, diameter zero point eight"), report it in "templates_used": the template's name exactly as listed, the ids of the segments that hold the phrase and its values, and one entry per blank given a value, with the blank's name as listed and the value exactly as said ("zero point eight" stays as said). Assign those segments to the template's section.
 
-INPUTS (in the user message): CURRENT_SECTION (the section open on screen, or "none": text before any heading probably belongs to it), and the SEGMENTS.
+DIAGNOSIS AND NEGATIVE FINDINGS:
+- The final short sentence naming a condition and its site ("Epidermal inclusion cyst, right third toe.") is the diagnosis, even with no heading.
+- Short negative findings ("No atypia.", "No evidence of malignancy.") are microscopy findings, unless the pathologist said them after the diagnosis heading.
+
+CASE STAGE:
+- "new case": every section is open.
+- "adding to an existing case": ALREADY FILLED lists sections that have text, and OFF-LIMITS lists sections you must not use (the filled ones and the grossing sections) unless the pathologist says that section's heading in this recording. A later dictation is almost always microscopy and diagnosis. Never put text in an off-limits section by meaning, and never give an off-limits section as "second_choice".
+
+INPUTS (in the user message): CURRENT_SECTION (the section open on screen, or "none": text before any heading probably belongs to it), CASE STAGE (with ALREADY FILLED and OFF-LIMITS when adding to an existing case), and the SEGMENTS.
 
 OUTPUT: return ONLY valid JSON:
 
@@ -162,6 +170,16 @@ SEGMENTS:
 
 **Start labels.** When a segment's ambiguous start word ("Received", "Specimen", "Gross") is confirmed by the Segmenter as a label for that same section (`how: "heading"`, section = hint), code takes it off ("Received skin biopsy." → "skin biopsy."). "Specimen measures 2 cm" placed in macroscopy keeps its first word.
 
+**Later dictations (code-enforced).** Dictating into an existing case, the filled sections and the grossing sections (the report type's first group) are off-limits unless the doctor says that section's heading. A segment the Segmenter put in one anyway goes to its second choice (if allowed) or the first allowed section, with a "Move to …?" suggestion back; if no section is allowed, it goes to Not placed. Placement suggestions never point into an off-limits section otherwise. Nothing is filled or overwritten silently.
+
+**Negative findings (code-enforced).** Short "No atypia." / "No evidence of malignancy." sentences go to microscopy unless said after the diagnosis heading (`negativeFindings` in the report type).
+
+**Headings in the text.** Code also finds headings speech-to-text runs together: "specimen" followed by a specimen description ("… two months specimen core biopsy …", "… specimen. Core biopsy …"), mid-sentence starts like "… swelling received in formalin …", and mishearings like "Macroscope". After cleaning, a section's own label at the start of its text is removed.
+
+**Known mishearings.** `commonMishearings` in the report type ("but measuring" → "bit measuring", "foam area" → "firm area", "linear codes" → "cores", "into cassette" → "in two cassettes", "metered" → "submitted") become suggestions, even when speech-to-text was confident. Talk at the bench the Cleaner returns as "chatter" goes to Not placed.
+
+**Numbers.** The code checks compare numbers and count words (single, multiple, both …) between what was said and the text. Accepting a suggestion that drops or adds a number doesn't count as "said", so the section is flagged for review.
+
 **Biopsy number.** The Segmenter's number is used if it matches the lab's `biopsy_pattern`. Otherwise `findBiopsyNumber` (in `lib/pipeline/biopsy.ts`) searches the transcript for words that, once spoken forms are converted ("b 2716 slash 26" → "B2716/26"), match the pattern. That is only a **suggestion**: the confirm screen shows "Please confirm — heard as: …", and the doctor must confirm or correct it before saving. The biopsy words (and "biopsy number", or a mishearing like "C number", right before them) are taken out of their segment; a segment left with nothing meaningful is dropped. A segment the Segmenter called "biopsy_number" that held no readable number goes to "Not placed" ("looks like a biopsy number, but it couldn't be read").
 
 **Templates.** For each template used: find the lab's template (exact name, else name without "(...)", else the phrase spoken). `checkTemplateUse` checks the values were said (a value word that wasn't said marks the section **Needs review**); words said with the template but not used go to "Not placed" with the template's section pre-selected. `fillTemplate` fills the blanks; blanks with no value stay as `[name]`, the section is marked **Needs review** ("Blanks not filled: …"), and each blank gets a *template_blank* suggestion where the doctor types the value.
@@ -192,6 +210,8 @@ ABSOLUTE RULES (never break these):
 5. Keep laterality exactly: "left" stays left, "right" stays right.
 6. Return every segment you were given, once, under its own id, in its own section. Never move text between segments or sections. A segment may become "" only if it was entirely filler, a section label, or removed by a spoken command.
 7. Never replace a word with a DIFFERENT word in the text. If you think a word was misheard, keep the heard word in the text and add a SUGGESTION.
+8. Never reword odd text into plausible report language. "pass me the next cassette" must never become "processed the next cassette". Text that doesn't fit stays exactly as heard, with a "possible_mishearing" suggestion; talk at the bench that isn't report content at all goes into "chatter" (see below).
+9. Never lose, merge or invent a number or count word. "two one specimen" keeps both "two" and "one" (suggest a fix if one was misheard); never write a number that wasn't said.
 
 SAFE AUTOMATIC FIXES (apply them, and list each in "changes"):
 - Spelling of the same word, using the lab's spelling in GLOSSARY (default British/Indian: haemorrhage, oedema, tumour, haematoxylin).
@@ -208,11 +228,16 @@ SUGGESTIONS (do not apply them; the doctor decides):
 - Each suggestion: the segment id, "current_text" (the exact words as they appear in YOUR cleaned text for that segment), "suggested_text", the kind, a short plain "reason", and "confidence" (high / medium / low).
 - Never suggest medical content: not missing laterality, missing measurements, missing information or unexpected findings. That is the pathologist's job.
 - Do NOT suggest anything for "Excision biopsy of breast lump." (no side said) or "Specimen measures 4 × 3 cm." (two dimensions). DO suggest "lymphoplasmacytic" for "lymphoplasmatic".
+- Words that don't fit pathology context are suggestions even when speech-to-text was confident: "a single grey-white soft tissue but measuring …" → "bit"; "a foamy area" in a cyst → "firm"; "linear codes" → "cores"; "into cassette" → "in two cassettes"; a count that makes no sense ("two one specimen" → "two months").
+- Suggest only what the pathologist plausibly said (a sound-alike), never new report wording.
 - If nothing is in doubt, return "suggestions": [].
 
+CHATTER:
+- Words spoken to someone at the bench, not report content ("pass me the next cassette", "can you hear me"), go in "chatter" exactly as heard, and are left out of the segment's cleaned text. They are shown to the doctor as "Not placed", never lost. Use it only when you are sure it isn't report content.
+
 FORMATTING:
-- Numbers: write as digits, keeping each value exactly as said. "three centimetres" → "3 cm". "zero point three" → "0.3". Ordinals: "third toe" → "3rd toe".
-- Dimensions: "×" between dimensions and the unit once at the end. "four by three by two centimetres" → "4 × 3 × 2 cm". "into", "by" and "x" between numbers all mean ×; never write "into" between dimensions.
+- Numbers: write as digits, keeping each value exactly as said. "three centimetres" → "3 cm". "zero point three" → "0.3". Ordinals stay as words: "third toe" stays "third toe" (never "3rd toe").
+- Dimensions: "×" between dimensions and the unit once at the end. "four by three by two centimetres" → "4 × 3 × 2 cm". "into", "by" and "x" mean × ONLY between two measurements; never write "into" between dimensions. Anywhere else "into" is the ordinary word: "submitted into cassette" stays as it is (and may deserve a suggestion, e.g. "in two cassettes").
 - Decimals in a measurement with several dimensions follow NUMBER STYLE (given after these instructions):
   - "match decimals": only when at least one dimension was dictated with a decimal, write every dimension of that measurement with the same number of decimals. "two point five by two centimetres" → "2.5 × 2.0 cm". "one point five into one into one centimeter" → "1.5 × 1.0 × 1.0 cm". If no dimension has a decimal, add none: "seven by three centimetres" → "7 × 3 cm". A single number is never changed: "three centimetres" → "3 cm".
   - "as dictated": write every number exactly as said. "two point five by two centimetres" → "2.5 × 2 cm".
@@ -237,6 +262,7 @@ OUTPUT: return ONLY valid JSON, with one object per section you were given:
       "section_key": "clinical_details",
       "segments": [ { "segment_id": "s2", "text": "Gangrene of left third two." } ],
       "changes": [ { "segment_id": "s2", "from": "gangrene", "to": "Gangrene", "type": "spelling | number | unit | punctuation | command | filler | format" } ],
+      "chatter": [ { "segment_id": "s5", "text": "pass me the next cassette" } ],
       "suggestions": [
         { "segment_id": "s2", "current_text": "third two", "suggested_text": "third toe", "kind": "possible_mishearing | term", "reason": "\"two\" makes no sense after \"third\" before a body part", "confidence": "high" }
       ]
@@ -292,7 +318,7 @@ Report an issue for each of these:
 - LATERALITY: any change of left/right, upper/lower, proximal/distal, medial/lateral.
 - TERM: any medical term changed into a different medical term (e.g. "hyperplasia" ↔ "dysplasia", "benign" ↔ "malignant"), unless it is an obvious spelling fix of the same term (the GLOSSARY shows the lab's spellings).
 
-Ignore: spelling fixes of the same word, punctuation, capitalisation, removed filler words, spoken commands, section label words removed from the start of a sentence ("Gross: …", "Specimen, …"), and number formatting that keeps the same value ("two point five" vs "2.5"). Also ignore these writing conventions: "into", "by" or "x" between numbers written as "×"; "cms", "centimeters" written as "cm" (and "mms" as "mm"); "c/s" or "C S" written as "cut section"; compound colours joined with a hyphen ("grey black" → "grey-black"). The editor never replaces misheard words; it only suggests replacements, so heard words left as they are ("third two") are not an issue.
+Ignore: spelling fixes of the same word, punctuation, capitalisation, removed filler words, spoken commands, section label words removed from the start of a sentence ("Gross: …", "Specimen, …"), and number formatting that keeps the same value ("two point five" vs "2.5"). Also ignore these writing conventions: "into", "by" or "x" between numbers written as "×"; "cms", "centimeters" written as "cm" (and "mms" as "mm"); "c/s" or "C S" written as "cut section"; compound colours joined with a hyphen ("grey black" → "grey-black"). The editor never replaces misheard words; it only suggests replacements, so heard words left as they are ("third two") are not an issue. Text listed under MOVED OUT AS NOT REPORT TEXT (talk at the bench, shown to the doctor separately) is not OMITTED. Ordinals kept as words ("third toe") are correct.
 
 NUMBER STYLE (given after these instructions) decides one more case:
 - "match decimals": when at least one dimension of a measurement was dictated with a decimal, the editor writes every dimension of it with the same number of decimals. Zeros added this way are formatting, NOT a NUMBER change: "two point five by two centimetres" → "2.5 × 2.0 cm" is correct and must not be reported. When no dimension was dictated with a decimal, the numbers stay as dictated: "seven by three centimetres" → "7 × 3 cm" is correct and must not be reported. A changed value is always a NUMBER issue: "2.5 × 3.0 cm" for "two point five by two".

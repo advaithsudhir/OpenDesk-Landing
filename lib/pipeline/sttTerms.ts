@@ -1,10 +1,15 @@
 // Words speech-to-text should listen out for, most important first.
 // Order: biopsy words, the lab's template phrases, the lab's glossary,
-// then the built-in anatomy and specimen words below; cut to the
+// then the built-in grossing and anatomy words below; cut to the
 // provider's limits.
 
 /** Said at the start of most dictations. */
 export const BIOPSY_TERMS = ["biopsy number", "biopsy"];
+
+/** Common grossing words speech-to-text tends to mishear ("bit" → "but", "firm" → "foam"). */
+export const GROSSING_TERMS = [
+  "bit", "bits", "firm", "cassette", "cassettes", "formalin", "cores", "linear", "cystic", "excision",
+];
 
 /**
  * Common anatomy and specimen words, for every lab. Added after the lab's
@@ -26,7 +31,7 @@ export const MAX_TERM_TOKENS = 450;
 export const estimateTokens = (term: string) => Math.ceil(term.length / 3) + 1;
 
 export function buildSttTerms(lab: { templates: { trigger_phrases: string[] }[]; glossary: string[] }): string[] {
-  const all = [...BIOPSY_TERMS, ...lab.templates.flatMap((t) => t.trigger_phrases), ...lab.glossary, ...ANATOMY_TERMS];
+  const all = [...BIOPSY_TERMS, ...lab.templates.flatMap((t) => t.trigger_phrases), ...lab.glossary, ...GROSSING_TERMS, ...ANATOMY_TERMS];
   const seen = new Set<string>();
   const out: string[] = [];
   let tokens = 0;

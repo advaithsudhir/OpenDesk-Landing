@@ -21,6 +21,19 @@ export type SectionHeadings = {
   startOnly: string[];
   /** Start of a report sentence ("Sections show…"). Shows the section; the words stay in the text. */
   sentence: string[];
+  /** Mid-sentence starts of this section's text when speech-to-text gave no full stop ("swelling received in formalin"): code starts a new segment there and keeps the words. */
+  splitBefore?: string[];
+  /** A start-only label ("specimen") counts as the heading even mid-sentence or at the end of a sentence, when the next word starts a description ("… two months specimen core biopsy …"). */
+  labelIfFollowedBy?: { words: string[]; followers: string[] };
+};
+
+/** A sound-alike mistake speech-to-text often makes in this kind of report; becomes a suggestion, never an automatic change. */
+export type Mishearing = {
+  /** Regular expression (case-insensitive) matched against the cleaned text. */
+  pattern: string;
+  /** The suggested text; $1, $2… refer to groups in the pattern. */
+  suggestion: string;
+  reason: string;
 };
 
 export type ReportType = {
@@ -36,6 +49,13 @@ export type ReportType = {
   meaningClues: Record<string, string[]>;
   /** Formatting rules for the Cleaner that belong to this report type. */
   formattingRules: string[];
+  /** Known sound-alike mistakes, turned into suggestions by code. */
+  commonMishearings: Mishearing[];
+  /**
+   * Short negative findings ("No atypia.", "No evidence of malignancy.")
+   * belong in `section` unless said under the `unlessUnder` heading.
+   */
+  negativeFindings?: { patterns: string[]; section: string; unlessUnder: string };
 };
 
 export const sectionKeys = (rt: ReportType) => [...rt.sections].sort((a, b) => a.order - b.order).map((s) => s.key);

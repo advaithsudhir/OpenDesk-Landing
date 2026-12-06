@@ -274,9 +274,6 @@ export default function CaseView({
   const respond = async (section: CaseSection, s: Suggestion, action: "accept" | "reject", text?: string) => {
     setBusy(s.id);
     setError(null);
-    // The next item to look at, once this one is gone.
-    const idx = items.findIndex((i) => i.id === s.id);
-    const next = items.slice(idx + 1).find((i) => i.kind === "suggestion") ?? null;
     try {
       const res = await sendJson<{ glossary_added: string | null }>(`/api/sections/${section.id}/suggestions`, "POST", {
         suggestion_id: s.id,
@@ -284,7 +281,9 @@ export default function CaseView({
         text: text ?? null,
       });
       lastChanged.current = s.kind === "placement" && action === "accept" ? (s.target_section ?? section.section_key) : section.section_key;
-      setCurrentId(next?.id ?? null);
+      // Nothing is selected after an accept: pressing Tab again must not accept
+      // the next suggestion by accident (J moves to the next one).
+      setCurrentId(null);
       if (action === "accept" && s.kind === "placement") setNotice(`Moved to ${label(s.target_section ?? "")}.`);
       if (res.glossary_added) setNotice(`"${res.glossary_added}" was added to the lab's glossary.`);
       router.refresh();

@@ -30,7 +30,7 @@ export type Segmentation = {
   dropped: string[];
 };
 
-type Kind = "strong" | "start" | "sentence" | "command";
+type Kind = "strong" | "start" | "sentence" | "split" | "command";
 type Phrase = { words: string[]; section: string | null; kind: Kind };
 
 const norm = (w: string) => w.toLowerCase().replace(/[^a-z0-9/]/g, "");
@@ -40,6 +40,8 @@ const LEAD_WORDS = [["next", "section"], ["section"], ["go", "to"], ["now"], ["n
 const NOT_BEFORE_A_LABEL = new Set([
   "a", "an", "the", "of", "for", "with", "no", "and", "or", "on", "in", "at", "by", "clinical", "differential",
   "provisional", "working",
+  // "cut section shows …" is macroscopy, not the microscopy "section shows"
+  "cut",
 ]);
 
 function phrasesFor(rt: ReportType, labHeadings: Record<string, string[]>): Phrase[] {
@@ -52,6 +54,7 @@ function phrasesFor(rt: ReportType, labHeadings: Record<string, string[]>): Phra
     h.strong.forEach((p) => add(p, section, "strong"));
     h.startOnly.forEach((p) => add(p, section, "start"));
     h.sentence.forEach((p) => add(p, section, "sentence"));
+    (h.splitBefore ?? []).forEach((p) => add(p, section, "split"));
   }
   for (const [section, words] of Object.entries(labHeadings)) {
     if (!rt.headings[section]) continue;
@@ -83,6 +86,27 @@ export function segmentTranscript(
     return null;
   };
 
+  // "specimen" followed by a specimen description counts as the heading
+  // anywhere ("… two months specimen core biopsy …", "… specimen. Core biopsy").
+  const labelRules = Object.entries(rt.headings).flatMap(([section, h]) =>
+    h.labelIfFollowedBy
+      ? h.labelIfFollowedBy.words.map((w) => ({
+          section,
+          words: w.split(/\s+/).map(norm),
+          followers: new Set(h.labelIfFollowedBy!.followers.map(norm)),
+        }))
+      : []
+  );
+  const labelAt = (i: number): { section: string; len: number } | null => {
+    for (const r of labelRules) {
+      const len = r.words.length;
+      if (i + len >= tokens.length) continue;
+      if (!r.words.every((w, j) => normed[i + j] === w)) continue;
+      if (r.followers.has(normed[i + len])) return { section: r.section, len };
+    }
+    return null;
+  };
+
   const segments: Omit<Segment, "id">[] = [];
   const removed: string[] = [];
   const dropped: string[] = [];
@@ -107,6 +131,14 @@ export function segmentTranscript(
 
   let i = 0;
   while (i < tokens.length) {
+    const label = labelAt(i);
+    if (label && !(cur.length && NOT_BEFORE_A_LABEL.has(norm(cur[cur.length - 1])))) {
+      close();
+      curHeading = label.section;
+      removed.push(tokens.slice(i, i + label.len).join(" "));
+      i += label.len;
+      continue; // the description that follows is this heading's text
+    }
     const m = matchAt(i);
     const kind = m?.phrase.kind;
     const lastToken = m ? tokens[i + m.len - 1] : tokens[i];
@@ -125,9 +157,17 @@ export function segmentTranscript(
       if (endsSentence(lastToken)) close(); // "Clinical details." on its own: applies to what follows
       continue;
     }
-    if (m && kind === "sentence") {
+    if (m && kind === "sentence" && !(cur.length && NOT_BEFORE_A_LABEL.has(norm(cur[cur.length - 1])))) {
       close();
       curHeading = m.phrase.section;
+      cur.push(...tokens.slice(i, i + m.len));
+      i += m.len;
+      if (endsSentence(lastToken)) close();
+      continue;
+    }
+    if (m && kind === "split") {
+      if (cur.length) close();
+      curHint = m.phrase.section;
       cur.push(...tokens.slice(i, i + m.len));
       i += m.len;
       if (endsSentence(lastToken)) close();

@@ -58,6 +58,8 @@ export type UsageRecord = {
   cache_read_tokens: number;
   cache_write_tokens: number;
   audio_seconds: number | null;
+  /** Transcription only: how many low-confidence words were passed on (a count, never the words). */
+  low_confidence_words?: number | null;
 };
 
 /** One problem shown above a section. `source` says which check found it. */

@@ -65,7 +65,10 @@ export function segmenterLabContext(rt: ReportType, lab: LabContext): string {
   ].join("\n");
 }
 
-export function segmenterUserMessage(currentSection: string | null, segments: Segment[]): string {
+/** What the Segmenter must know about the case it is dictating into. */
+export type CaseStage = { filled: string[]; offLimits: string[] };
+
+export function segmenterUserMessage(currentSection: string | null, segments: Segment[], stage?: CaseStage): string {
   const lines = segments.map((s) => {
     const notes = [
       s.heading ? `heading: ${s.heading}` : "",
@@ -74,7 +77,14 @@ export function segmenterUserMessage(currentSection: string | null, segments: Se
     ].filter(Boolean);
     return `[${s.id}]${notes.length ? ` (${notes.join(", ")})` : ""} ${s.text}`;
   });
-  return `CURRENT_SECTION: ${currentSection ?? "none"}\n\nSEGMENTS:\n${lines.join("\n")}`;
+  const stageLines = stage?.filled.length
+    ? [
+        "CASE STAGE: adding to an existing case",
+        `ALREADY FILLED: ${stage.filled.join(", ")}`,
+        `OFF-LIMITS unless the pathologist says that section's heading: ${stage.offLimits.join(", ") || "none"}`,
+      ]
+    : ["CASE STAGE: new case"];
+  return [`CURRENT_SECTION: ${currentSection ?? "none"}`, ...stageLines, "", "SEGMENTS:", ...lines].join("\n");
 }
 
 export function segmenterSchema(keys: string[]) {
@@ -152,6 +162,8 @@ export function cleanerSchema(keys: string[]) {
         section_key: enumOf(keys),
         segments: z.array(z.object({ segment_id: z.string(), text: z.string() })),
         changes: z.array(z.object({ segment_id: z.string(), from: z.string(), to: z.string(), type: z.string() })),
+        // Talk at the bench ("pass me the next cassette"), exactly as heard: moved to Not placed.
+        chatter: z.array(z.object({ segment_id: z.string(), text: z.string() })),
         suggestions: z.array(
           z.object({
             segment_id: z.string(),
@@ -176,11 +188,21 @@ export function checkerLabContext(lab: LabContext): string {
   return [numberStyle(lab), "", glossaryBlock(lab)].join("\n");
 }
 
-export type CheckerInput = { key: string; rawText: string; cleanedText: string };
+export type CheckerInput = { key: string; rawText: string; cleanedText: string; removed?: string[] };
 
 export function checkerUserMessage(sections: CheckerInput[]): string {
   return sections
-    .map((s) => [`SECTION: ${s.key}`, "TRANSCRIPT:", s.rawText, "CLEANED:", s.cleanedText].join("\n"))
+    .map((s) =>
+      [
+        `SECTION: ${s.key}`,
+        "TRANSCRIPT:",
+        s.rawText,
+        "CLEANED:",
+        s.cleanedText,
+        "MOVED OUT AS NOT REPORT TEXT (not omitted):",
+        s.removed?.length ? s.removed.join("\n") : "none",
+      ].join("\n")
+    )
     .join("\n\n");
 }
 

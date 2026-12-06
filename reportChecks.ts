@@ -160,6 +160,9 @@ const LATERALITY = [
   "medial", "lateral", "anterior", "posterior", "superior", "inferior",
 ];
 
+/** Count words: like numbers, they must not be lost or invented. */
+const COUNT_WORDS = ["single", "multiple", "several", "both", "pair", "few", "many", "numerous", "double", "triple"];
+
 const CRITICAL_TERMS = [
   "benign", "malignant", "malignancy", "carcinoma", "sarcoma", "lymphoma",
   "metastatic", "metastasis", "invasive", "in situ", "dysplasia",
@@ -254,6 +257,16 @@ export function runReportChecks(
       type: "LATERALITY",
       message: "A side or position word (left / right...) differs.",
       detail: latDiffs,
+    });
+  }
+
+  // 3b. Count words ("a single bit", "multiple cores")
+  const countDiffs = compareGroup(raw, cleaned, COUNT_WORDS);
+  if (countDiffs.length) {
+    issues.push({
+      type: "NUMBER",
+      message: "A count word (single / multiple / both...) differs between what was said and the report.",
+      detail: countDiffs,
     });
   }
 

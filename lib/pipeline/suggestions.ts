@@ -2,7 +2,7 @@
 // text until the doctor accepts them. Each one points at an exact span of
 // the saved section text (start/end), which is re-checked on accept.
 
-import { runReportChecks } from "../../reportChecks";
+import { normaliseDimensions, runReportChecks, spokenNumbersToDigits } from "../../reportChecks";
 import type { Confidence } from "./assign";
 import type { SectionIssue } from "./types";
 
@@ -73,6 +73,13 @@ function splice(state: SectionState, start: number, end: number, insert: string,
     }),
   };
 }
+
+/** The numbers in a text, spoken or written, by value ("two one" → "1,2"). */
+export const numbersIn = (text: string) =>
+  (normaliseDimensions(spokenNumbersToDigits(text)).match(/\d+(?:\.\d+)?/g) ?? [])
+    .map((n) => String(parseFloat(n)))
+    .sort()
+    .join(",");
 
 const tidy = (s: string) => s.replace(/[ \t]{2,}/g, " ").replace(/^\s+|\s+$/g, "");
 
@@ -146,7 +153,13 @@ export function applySuggestion(
   const finalText = (editedText ?? suggestion.suggested_text).trim();
   if (!finalText) throw new Error(suggestion.kind === "template_blank" ? "Type the value first." : "The new text is empty.");
   const updated = splice(source, start, end, finalText, suggestion.id);
-  // Accepted words count as what was said, so the code checks don't flag them.
+  // Accepted words count as what was said, so the code checks don't flag
+  // them; except numbers: if accepting drops or adds a number ("two one
+  // specimen" → "one specimen"), the check source keeps what was said, so
+  // the code checks flag it and the section needs review.
+  if (numbersIn(suggestion.current_text) !== numbersIn(finalText)) {
+    return { changed: [updated], suggestion, accepted: true, finalText };
+  }
   updated.check_source = source.check_source.toLowerCase().includes(suggestion.current_text.toLowerCase())
     ? replaceOnce(source.check_source, suggestion.current_text, finalText)
     : tidy(`${source.check_source} ${finalText}`);

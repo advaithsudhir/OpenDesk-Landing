@@ -122,6 +122,38 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
   let segmenterDebug: unknown = null;
   const templateFill = new Map<string, { filled: string; heard: string }>();
 
+  // Heading words must never stay in the text: a section's own label at the
+  // start of its cleaned text comes off. Unambiguous labels always; ambiguous
+  // ones ("history", "gross") only when followed by ":", "," or "-".
+  const labelRes = new Map<string, { strong: RegExp | null; start: RegExp | null }>();
+  const esc = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+  for (const key of keys) {
+    const h = rt.headings[key];
+    const own = lab.headingWords[key] ?? [];
+    const strong = [...(h?.strong ?? []), ...own.filter((w) => w.trim().includes(" "))];
+    const start = [...(h?.startOnly ?? []), ...own.filter((w) => !w.trim().includes(" "))];
+    labelRes.set(key, {
+      strong: strong.length ? new RegExp(`^(?:${strong.map(esc).join("|")})(?:[\\s:,.\\-–—]+)(?=\\S)`, "i") : null,
+      start: start.length ? new RegExp(`^(?:${start.map(esc).join("|")})\\s*[:,\\-–—]\\s*(?=\\S)`, "i") : null,
+    });
+  }
+  const stripOwnLabel = (text: string, key: string): string => {
+    const r = labelRes.get(key);
+    let t = text;
+    if (r?.strong) t = t.replace(r.strong, "");
+    if (r?.start) t = t.replace(r.start, "");
+    return t === text ? text : t.charAt(0).toUpperCase() + t.slice(1);
+  };
+
+  // Dictating into an existing case: filled sections, and the grossing stage
+  // (the report type's first group), are off-limits unless their heading is said.
+  const filled = keys.filter((k) => existing(k).trim());
+  const laterDictation = !input.sectionKey && filled.length > 0;
+  const offLimits = new Set<string>(laterDictation ? [...(rt.groups[0]?.keys ?? []), ...filled] : []);
+  const allowed = keys.filter((k) => !offLimits.has(k));
+  /** Segments moved away from an off-limits section (they get a "Move to …?" suggestion back). */
+  const redirected = new Set<string>();
+
   /* 2. Segmenter, or straight into one section ------------------------ */
 
   if (input.sectionKey) {
@@ -140,14 +172,60 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
       effort: "low",
       fixedPrompt: SEGMENTER_SYSTEM,
       labContext: segmenterLabContext(rt, lab),
-      userMessage: segmenterUserMessage(input.currentSection ?? null, segmentation.segments),
+      userMessage: segmenterUserMessage(input.currentSection ?? null, segmentation.segments, {
+        filled,
+        offLimits: [...offLimits],
+      }),
       schema: segmenterSchema(keys),
     });
     usage.push(u);
     segmenterDebug = data;
 
     // 3. Every segment exactly once.
-    assignments = resolveAssignments(segmentation.segments, data.assignments, keys, input.currentSection ?? keys[0]);
+    assignments = resolveAssignments(
+      segmentation.segments,
+      data.assignments,
+      keys,
+      input.currentSection && !offLimits.has(input.currentSection) ? input.currentSection : allowed[0] ?? keys[0]
+    );
+
+    // Short negative findings ("No atypia.", "No evidence of malignancy.")
+    // go to microscopy unless said after the diagnosis heading.
+    const nf = rt.negativeFindings;
+    if (nf) {
+      const patterns = nf.patterns.map((p) => new RegExp(p, "i"));
+      assignments = assignments.map((a) => {
+        const seg = segments.get(a.segment_id)!;
+        if (!keys.includes(a.section) || a.section === nf.section || seg.under === nf.unlessUnder) return a;
+        if (!patterns.some((p) => p.test(seg.text.trim()))) return a;
+        return { ...a, section: nf.section, confidence: "high", how: "meaning", second_choice: null, reason: "a short negative finding: microscopy" };
+      });
+    }
+
+    // Later dictation into an existing case: never silently fill or add to
+    // an already-filled or grossing-stage section unless its heading was
+    // said. The text goes to the best allowed section instead, with a
+    // "Move to …?" suggestion; if no section is allowed, to Not placed.
+    assignments = assignments.map((a) => {
+      if (!keys.includes(a.section) || !offLimits.has(a.section)) return a;
+      const seg = segments.get(a.segment_id)!;
+      const explicit = seg.heading === a.section || (seg.hint === a.section && a.how === "heading");
+      if (explicit) return a;
+      const why = filled.includes(a.section) ? "already filled" : "a grossing section";
+      const target = a.second_choice && allowed.includes(a.second_choice) ? a.second_choice : allowed[0] ?? null;
+      if (!target) {
+        return { ...a, section: NOT_PLACED, second_choice: a.section, reason: `looks like ${sectionLabel(rt, a.section).toLowerCase()}, which is ${why}` };
+      }
+      redirected.add(a.segment_id);
+      return {
+        ...a,
+        section: target,
+        confidence: "low",
+        how: "meaning",
+        second_choice: a.section,
+        reason: `It may belong in ${sectionLabel(rt, a.section).toLowerCase()}, but that is ${why}, so it wasn't added there automatically`,
+      };
+    });
 
     // An ambiguous start word the Segmenter confirmed as a label for the
     // segment's own section ("Received: skin biopsy") comes off.
@@ -322,7 +400,7 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
   /* 9. Assemble each section: text, suggestions, code checks ---------- */
 
   const results = new Map<string, SectionResult>();
-  const newParts = new Map<string, { raw: string; cleaned: string }>();
+  const newParts = new Map<string, { raw: string; cleaned: string; removed: string[] }>();
 
   for (const key of cleanKeys) {
     const list = pieces.get(key)!;
@@ -339,7 +417,7 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
         missing++;
         piece = p.raw;
       }
-      piece = piece.trim();
+      piece = stripOwnLabel(piece.trim(), key);
       if (!piece) continue;
       const sep = text && !text.endsWith("\n") ? " " : "";
       const start = text.length + sep.length;
@@ -354,7 +432,14 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
       });
     }
 
-    const rawNew = list.map((p) => p.raw).join(" ");
+    // Talk at the bench the Cleaner took out ("pass me the next cassette") goes
+    // to Not placed, never dropped; the code checks and the Checker leave it out.
+    let rawNew = list.map((p) => p.raw).join(" ");
+    const chatter = (reply?.chatter ?? []).map((c) => c.text.trim()).filter(Boolean);
+    for (const c of chatter) {
+      unassigned.push({ text: c, reason: "sounds like talk at the bench, not report text", likely_section: key });
+      rawNew = removeWordSequence(rawNew, c) ?? rawNew;
+    }
     const cleanedNew = list.map((p) => spans.get(p.id)?.text ?? "").filter(Boolean).join(" ");
 
     // Suggestions: kept ones (append mode), the Cleaner's, placement, template blanks.
@@ -383,6 +468,10 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
       const a = p.assignment;
       const span = spans.get(p.id);
       if (!a || !span || a.confidence === "high" || !a.second_choice) continue;
+      // Never suggest moving text into a filled or grossing section on a later
+      // dictation, except to give back text that was kept out of one.
+      const isRedirect = redirected.has(p.id);
+      if (offLimits.has(a.second_choice) && !isRedirect) continue;
       suggestions.push({
         id: newSuggestionId(),
         section_key: key,
@@ -391,11 +480,37 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
         current_text: span.text,
         suggested_text: span.text,
         kind: "placement",
-        reason: `Could also be ${sectionLabel(rt, a.second_choice).toLowerCase()}. Placed here because: ${a.reason.replace(/\.$/, "")}.`,
+        reason: isRedirect
+          ? `${a.reason.replace(/\.$/, "")}.`
+          : `Could also be ${sectionLabel(rt, a.second_choice).toLowerCase()}. Placed here because: ${a.reason.replace(/\.$/, "")}.`,
         confidence: a.confidence,
         target_section: a.second_choice,
         raw_text: p.raw,
       });
+    }
+    // Known sound-alike mistakes ("but measuring" → "bit measuring"): suggestions,
+    // even when speech-to-text was confident.
+    for (const rule of rt.commonMishearings) {
+      const re = new RegExp(rule.pattern, "gi");
+      for (const m of text.slice(base.length).matchAll(re)) {
+        const start = base.length + m.index!;
+        const end = start + m[0].length;
+        if (suggestions.some((o) => start < o.end && end > o.start)) continue;
+        let suggested = m[0].replace(new RegExp(rule.pattern, "i"), rule.suggestion);
+        if (/^[A-Z]/.test(m[0])) suggested = suggested[0].toUpperCase() + suggested.slice(1);
+        if (suggested === m[0]) continue;
+        suggestions.push({
+          id: newSuggestionId(),
+          section_key: key,
+          start,
+          end,
+          current_text: m[0],
+          suggested_text: suggested,
+          kind: "possible_mishearing",
+          reason: rule.reason,
+          confidence: "medium",
+        });
+      }
     }
     for (const m of text.slice(base.length).matchAll(/\[([^\[\]]+)\]/g)) {
       const start = base.length + m.index!;
@@ -431,14 +546,14 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
       check_issues: [],
       needs_review: false,
     });
-    newParts.set(key, { raw: rawNew, cleaned: cleanedNew });
+    newParts.set(key, { raw: rawNew, cleaned: cleanedNew, removed: chatter });
   }
 
   /* 10. Checker: one call for every cleaned section ------------------- */
 
   const checkerInputs: CheckerInput[] = cleanKeys
     .filter((k) => cleanedSections.has(k) && newParts.get(k)!.cleaned)
-    .map((key) => ({ key, rawText: newParts.get(key)!.raw, cleanedText: newParts.get(key)!.cleaned }));
+    .map((key) => ({ key, rawText: newParts.get(key)!.raw, cleanedText: newParts.get(key)!.cleaned, removed: newParts.get(key)!.removed }));
   const checked = new Map<string, { ok: boolean; issues: SectionIssue[] }>();
   let checkerDebug: unknown = null;
 

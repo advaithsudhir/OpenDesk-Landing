@@ -159,16 +159,21 @@ export async function recordUsage(
   where: { labId: string; caseId?: string | null; draftId?: string | null }
 ): Promise<void> {
   if (!rows.length) return;
-  const { error } = await createAdminClient()
-    .from("ai_usage")
-    .insert(
-      rows.map((r) => ({
-        ...r,
-        lab_id: where.labId,
-        case_id: where.caseId ?? null,
-        draft_id: where.draftId ?? null,
-      }))
-    );
+  const toRow = (r: UsageRecord, withCount: boolean) => {
+    const { low_confidence_words, ...rest } = r;
+    return {
+      ...rest,
+      ...(withCount ? { low_confidence_words: low_confidence_words ?? null } : {}),
+      lab_id: where.labId,
+      case_id: where.caseId ?? null,
+      draft_id: where.draftId ?? null,
+    };
+  };
+  let { error } = await createAdminClient().from("ai_usage").insert(rows.map((r) => toRow(r, true)));
+  // Before the 20261208 migration the column doesn't exist: save without it.
+  if (error && (error.code === "PGRST204" || error.code === "42703")) {
+    ({ error } = await createAdminClient().from("ai_usage").insert(rows.map((r) => toRow(r, false))));
+  }
   if (error) console.error("ai_usage insert failed", { code: error.code });
 }
 
