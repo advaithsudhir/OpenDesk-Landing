@@ -19,6 +19,8 @@ import { renderReview, REVIEW_PATH } from "./build-knowledge-review.mjs";
 import { BACKUP_MARK, transcribe } from "../lib/pipeline/stt.ts";
 import { loadLabContext } from "../lib/pipeline/server.ts";
 import { levelFromRms, NoSoundWatch } from "../lib/app/micLevel.ts";
+import { buildReportEmail, reportSections, reportSectionsHtml, reportSectionsText, reportSubject } from "../lib/report/email.ts";
+import { sendIdempotencyKey, sendReport } from "../lib/report/send.ts";
 import { applySuggestion, rebase, recheck, StaleSuggestionError } from "../lib/pipeline/suggestions.ts";
 
 const DAD_PATTERN = "^B\\d{3,5}/\\d{2}$";
@@ -635,6 +637,186 @@ await testAsync("and it asks the database for this lab's rows only", async () =>
     assert.ok(calls.some(([c, v]) => c === "lab_id" && v === "lab-a"), `${t} filtered by lab`);
     assert.ok(calls.some(([c, v]) => c === "cases.is_test" && v === false), `${t} leaves out test cases`);
   }
+});
+
+/* ------------------------------------------------------------------ */
+console.log("Report email");
+const texts = {
+  diagnosis: "Epidermal inclusion cyst, right third toe.",
+  microscopy: "Cyst lined by stratified squamous epithelium.\nNo atypia.",
+  clinical_details: "Swelling, 2 months.",
+  macroscopy: "Received a nodule <1 cm> & cut.",
+  nature_of_specimen: "Excision biopsy, right third toe.",
+};
+const parts = reportSections(histopathology, texts);
+test("subject: biopsy number; '[TEST] ' for test cases; ' (Corrected)' for corrected reports", () => {
+  assert.equal(reportSubject("B997/26"), "B997/26");
+  assert.equal(reportSubject(" B997/26 ", { isTest: true }), "[TEST] B997/26");
+  assert.equal(reportSubject("B997/26", { corrected: true }), "B997/26 (Corrected)");
+  assert.equal(reportSubject("B997/26", { isTest: true, corrected: true }), "[TEST] B997/26 (Corrected)");
+});
+test("sections in report order with their headings; empty sections left out", () => {
+  assert.deepEqual(parts.map((p) => p.label), ["Clinical details", "Nature of specimen", "Macroscopy", "Microscopy", "Diagnosis"]);
+  assert.deepEqual(reportSections(histopathology, { diagnosis: "X.", microscopy: "  " }).map((p) => p.key), ["diagnosis"]);
+  const e = buildReportEmail({ labName: "DAD Lab", biopsyNo: "B997/26", sections: parts });
+  const order = ["Clinical details", "Nature of specimen", "Macroscopy", "Microscopy", "Diagnosis"].map((l) => e.html.indexOf(`<strong>${l}</strong>`));
+  assert.ok(order.every((i, n) => i > 0 && (n === 0 || i > order[n - 1])), "HTML in order");
+  const textOrder = ["Clinical details", "Nature of specimen", "Macroscopy", "Microscopy", "Diagnosis"].map((l) => e.text.indexOf(`\n${l}\n`));
+  assert.ok(textOrder.every((i, n) => i > 0 && (n === 0 || i > textOrder[n - 1])), "text in order");
+});
+test("HTML: lab name, 'Histopathology Report', biopsy number, Diagnosis in bold, text escaped, line breaks kept", () => {
+  const e = buildReportEmail({ labName: "DAD Lab", biopsyNo: "B997/26", sections: parts });
+  assert.match(e.html, /DAD Lab/);
+  assert.match(e.html, /Histopathology Report/);
+  assert.match(e.html, /<strong>Biopsy number:<\/strong> B997\/26/);
+  assert.match(e.html, /<strong>Diagnosis<\/strong><br><strong>Epidermal inclusion cyst, right third toe\.<\/strong>/);
+  assert.doesNotMatch(e.html, /<strong>Cyst lined/, "only the diagnosis text is bold");
+  assert.match(e.html, /Received a nodule &lt;1 cm&gt; &amp; cut\./);
+  assert.match(e.html, /epithelium\.<br>No atypia\./);
+  assert.match(e.text, /^DAD Lab\nHistopathology Report\nBiopsy number: B997\/26\n/);
+  assert.match(e.text, /Diagnosis\nEpidermal inclusion cyst, right third toe\./);
+  assert.doesNotMatch(e.html + e.text, /OpenDesk/i, "no app branding");
+});
+test("test and corrected reports say so in the body too", () => {
+  const e = buildReportEmail({ labName: "L", biopsyNo: "B1/26", sections: parts, isTest: true, corrected: true });
+  assert.match(e.text, /TEST REPORT — not for clinical use\./);
+  assert.match(e.html, /Corrected report: this replaces the report sent earlier/);
+  assert.equal(e.subject, "[TEST] B1/26 (Corrected)");
+});
+test("Copy for HODO: headings and bold diagnosis as HTML, plain-text fallback", () => {
+  assert.match(reportSectionsHtml(parts), /^<p[^>]*><strong>Clinical details<\/strong><br>Swelling, 2 months\.<\/p>/);
+  assert.match(reportSectionsHtml(parts), /<strong>Epidermal inclusion cyst/);
+  assert.equal(reportSectionsText(parts).split("\n\n")[0], "Clinical details\nSwelling, 2 months.");
+});
+test("idempotency key: same case and email → same key; any change → a new key", () => {
+  const e = buildReportEmail({ labName: "L", biopsyNo: "B1/26", sections: parts });
+  assert.equal(sendIdempotencyKey("c1", e), sendIdempotencyKey("c1", { ...e }));
+  assert.notEqual(sendIdempotencyKey("c1", e), sendIdempotencyKey("c2", e));
+  assert.notEqual(sendIdempotencyKey("c1", e), sendIdempotencyKey("c1", buildReportEmail({ labName: "L", biopsyNo: "B1/26", sections: parts, corrected: true })));
+  assert.ok(sendIdempotencyKey("c1", e).length <= 256, "within Resend's limit");
+});
+
+// The send service against a fake database and a fake mailer.
+function fakeSendDb(state) {
+  const rows = {
+    cases: () => [state.case],
+    labs: () => [state.lab],
+    lab_members: () => [{ role: state.role }],
+    case_sections: () => Object.entries(state.texts).map(([k, t], i) => ({ id: `s${i}`, section_key: k, text: t })),
+    section_history: () => [],
+    email_log: () => state.log,
+  };
+  return {
+    rpcCalls: [],
+    from(table) {
+      const filters = [];
+      const q = {
+        select: () => q,
+        eq: (c, v) => (filters.push([c, v]), q),
+        in: () => q,
+        order: () => q,
+        limit: () => q,
+        result() {
+          return rows[table]().filter((r) => filters.every(([c, v]) => !(c in r) || r[c] === v || table !== "email_log"));
+        },
+        maybeSingle: () => Promise.resolve({ data: q.result()[0] ?? null, error: null }),
+        single: () => Promise.resolve({ data: q.result()[0] ?? null, error: null }),
+        then: (ok, bad) => Promise.resolve({ data: q.result(), error: null }).then(ok, bad),
+      };
+      return q;
+    },
+    rpc(name, args) {
+      this.rpcCalls.push(name);
+      if (name === "report_blockers") return Promise.resolve({ data: state.blocker ?? null, error: null });
+      if (name === "finish_report_send") {
+        if (state.log.some((l) => l.idempotency_key === args.p_idempotency_key)) return Promise.resolve({ data: null, error: { code: "23505" } });
+        state.log.push({ idempotency_key: args.p_idempotency_key, sent_at: "2026-12-06T10:00:00Z", sent_to: args.p_sent_to, subject: args.p_subject, corrected: args.p_corrected, is_test: !!state.case.is_test });
+        state.case.status = "sent";
+        state.case.edited_after_sending = false;
+        state.finishArgs = args;
+        return Promise.resolve({ data: "2026-12-06T10:00:00Z", error: null });
+      }
+      return Promise.resolve({ data: null, error: { code: "PGRST202" } });
+    },
+  };
+}
+const sendState = (over = {}) => ({
+  case: { id: "c1", lab_id: "lab-a", biopsy_no: "B997/26", status: "to_review", edited_after_sending: false, is_test: false, report_type: "histopathology" },
+  lab: { name: "DAD Lab", report_email: "reports@lab.example" },
+  role: "doctor",
+  texts,
+  log: [],
+  ...over,
+});
+const fakeMailer = (behaviour = "ok") => {
+  const sent = [];
+  const mailer = async (email, key) => {
+    sent.push({ email, key });
+    return behaviour === "ok" ? { id: `msg-${sent.length}` } : { error: { message: "Resend is down", statusCode: 500 } };
+  };
+  return { sent, mailer };
+};
+const send = (state, mailer, extra = {}) =>
+  sendReport({ supabase: fakeSendDb(state), caseId: "c1", userId: "u1", mailer, from: "reports@opendesk.example", ...extra });
+
+await testAsync("sends once from REPORT_FROM_EMAIL to the lab's report email, then records it", async () => {
+  const st = sendState();
+  const m = fakeMailer();
+  const r = await send(st, m.mailer);
+  assert.equal(m.sent.length, 1);
+  assert.equal(m.sent[0].email.from, "reports@opendesk.example");
+  assert.equal(m.sent[0].email.to, "reports@lab.example");
+  assert.equal(m.sent[0].email.subject, "B997/26");
+  assert.equal(st.finishArgs.p_idempotency_key, m.sent[0].key);
+  assert.doesNotMatch(JSON.stringify(st.finishArgs.p_sections), /B997\/26/, "the learning copy has no biopsy number");
+  assert.equal(r.already_sent, false);
+  assert.equal(st.case.status, "sent");
+});
+await testAsync("no double send: a second tap (same report) sends nothing", async () => {
+  const st = sendState();
+  const m = fakeMailer();
+  await send(st, m.mailer);
+  st.case.status = "to_review"; // as if the second tap raced past the first one's status change
+  const again = await send(st, m.mailer);
+  assert.equal(m.sent.length, 1, "Resend called once");
+  assert.equal(again.already_sent, true);
+  assert.equal(st.log.length, 1, "one email_log row");
+});
+await testAsync("a sent report can't be sent again unless edited; a corrected one needs confirming", async () => {
+  const st = sendState();
+  const m = fakeMailer();
+  await send(st, m.mailer);
+  await assert.rejects(send(st, m.mailer), /already been sent/);
+  st.case.edited_after_sending = true;
+  st.texts = { ...texts, diagnosis: "Epidermal inclusion cyst, left third toe." };
+  await assert.rejects(send(st, m.mailer), /Confirm/);
+  const r = await send(st, m.mailer, { confirmCorrected: true });
+  assert.equal(r.corrected, true);
+  assert.equal(m.sent.at(-1).email.subject, "B997/26 (Corrected)");
+  assert.equal(m.sent.length, 2);
+});
+await testAsync("test case: '[TEST] ' subject", async () => {
+  const m = fakeMailer();
+  const r = await send(sendState({ case: { ...sendState().case, is_test: true } }), m.mailer);
+  assert.equal(m.sent[0].email.subject, "[TEST] B997/26");
+  assert.equal(r.is_test, true);
+});
+await testAsync("Resend fails: error, nothing recorded or marked sent; Retry then works with the same key", async () => {
+  const st = sendState();
+  const bad = fakeMailer("fail");
+  await assert.rejects(send(st, bad.mailer), (e) => e.status === 502 && /wasn't sent/.test(e.message) && /Nothing was marked as sent/.test(e.message));
+  assert.equal(st.log.length, 0);
+  assert.equal(st.case.status, "to_review");
+  const good = fakeMailer();
+  await send(st, good.mailer);
+  assert.equal(good.sent[0].key, bad.sent[0].key, "retry uses the same idempotency key");
+});
+await testAsync("refuses: no report email set; not ready; staff", async () => {
+  const m = fakeMailer();
+  await assert.rejects(send(sendState({ lab: { name: "L", report_email: " " } }), m.mailer), /report email isn't set/);
+  await assert.rejects(send(sendState({ blocker: "Some sections need review." }), m.mailer), /need review/);
+  await assert.rejects(send(sendState({ role: "staff" }), m.mailer), /Only a doctor/);
+  assert.equal(m.sent.length, 0);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

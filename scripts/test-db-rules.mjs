@@ -174,10 +174,10 @@ await test("approving a test case saves no example and no edits", async () => {
   const after = await db.query("select (select count(*) from public.lab_examples)::int as e, (select count(*) from public.lab_edits)::int as d");
   assert.deepEqual(after.rows[0], before.rows[0]);
 });
-await test("approving a real case saves one example and its edits", async () => {
+await test("approving a real case saves an example; its edits are counted once per case (already there: not added again)", async () => {
   await as(id.docA, `select public.approve_case($1, 'excision biopsy', 'digit', '{"diagnosis":"x"}'::jsonb, '[{"section_key":"diagnosis","ai_text":"a","final_text":"b","changes":[]}]'::jsonb)`, [id.caseA]);
   const n = await db.query("select (select count(*) from public.lab_examples where case_id = $1)::int as e, (select count(*) from public.lab_edits where case_id = $1)::int as d", [id.caseA]);
-  assert.deepEqual(n.rows[0], { e: 2, d: 2 });
+  assert.deepEqual(n.rows[0], { e: 2, d: 1 });
 });
 await test("even directly, an example or edit for a test case is refused", async () => {
   assert.ok(await refused(id.docA, `insert into public.lab_examples (lab_id, case_id, sections, created_by) values ($1, $2, '{}', $3)`, [id.labA, id.testA, id.docA]));
@@ -201,6 +201,59 @@ await test("biopsy numbers on the lab's test list: new and existing cases become
     ["B", "A777/26", false], // another lab's list doesn't apply
   ]);
   assert.ok(await refused(id.staffA, "update public.labs set test_biopsy_numbers = '{}' where id = $1", [id.labA]), "staff can't change the list");
+});
+
+console.log("Approve and email");
+const finish = (key, kase = id.caseA, corrected = false) =>
+  `select public.finish_report_send('${kase}', 'reports@lab-a.test', 'A100/26', 'report text', 'msg-1', '${key}', ${corrected}, 'excision biopsy', 'digit', '{"diagnosis":"x"}'::jsonb, '[]'::jsonb) as at`;
+await test("staff can't record a send; nobody can record one for another lab's case", async () => {
+  assert.ok(await refused(id.staffA, finish("k-staff")));
+  assert.ok(await refused(id.docB, finish("k-other-lab")));
+  assert.ok(await refused(id.staffA, `insert into public.email_log (case_id, sent_to, sent_by, body_snapshot) values ($1, 'x@y.test', $2, 'x')`, [id.caseA, id.staffA]));
+});
+await test("a case that isn't ready can't be sent", async () => {
+  await db.exec(`update public.case_sections set needs_review = true where case_id = '${id.caseA}' and section_key = 'diagnosis'`);
+  try {
+    await assert.rejects(as(id.docA, finish("k-not-ready")), /need review/);
+  } finally {
+    await db.exec(`update public.case_sections set needs_review = false where case_id = '${id.caseA}'`);
+  }
+});
+await test("a doctor's send is logged (with details) and the case becomes 'sent'", async () => {
+  await as(id.docA, finish("k-1"));
+  const log = (await db.query("select sent_by, sent_to, subject, resend_id, is_test, corrected from public.email_log where idempotency_key = 'k-1'")).rows;
+  assert.deepEqual(log, [{ sent_by: id.docA, sent_to: "reports@lab-a.test", subject: "A100/26", resend_id: "msg-1", is_test: false, corrected: false }]);
+  const c = (await db.query("select status, edited_after_sending, approved_by from public.cases where id = $1", [id.caseA])).rows[0];
+  assert.deepEqual(c, { status: "sent", edited_after_sending: false, approved_by: id.docA });
+});
+await test("the same send recorded twice (double tap) is refused by the database", async () => {
+  await assert.rejects(as(id.docA, finish("k-1")), /duplicate key|unique/);
+  assert.equal((await db.query("select count(*)::int as n from public.email_log where idempotency_key = 'k-1'")).rows[0].n, 1);
+});
+await test("the email log can't be changed or deleted, even by a doctor", async () => {
+  // Logged-in users: no update/delete policy, so nothing is touched.
+  assert.equal((await as(id.docA, "update public.email_log set sent_to = 'x@y.test' returning id")).length, 0);
+  assert.equal((await as(id.docA, "delete from public.email_log returning id")).length, 0);
+  assert.equal((await db.query("select count(*)::int as n from public.email_log where sent_to = 'x@y.test'")).rows[0].n, 0);
+  // Even the database owner (who skips those rules) is stopped by the append-only trigger.
+  await assert.rejects(db.query("update public.email_log set sent_to = 'x@y.test'"), /audit trail/);
+  await assert.rejects(db.query("delete from public.email_log"), /audit trail/);
+});
+await test("editing a sent case marks it 'edited after sending' (a doctor can; staff can't); a corrected send clears it", async () => {
+  assert.ok(await refused(id.staffA, "update public.case_sections set text = 'Changed by staff.' where case_id = $1 and section_key = 'diagnosis' returning id", [id.caseA]) ||
+    (await as(id.staffA, "update public.case_sections set text = 'Changed by staff.' where case_id = $1 and section_key = 'diagnosis' returning id", [id.caseA])).length === 0);
+  await as(id.docA, "update public.case_sections set text = 'Corrected text.' where case_id = $1 and section_key = 'diagnosis'", [id.caseA]);
+  assert.equal((await db.query("select edited_after_sending from public.cases where id = $1", [id.caseA])).rows[0].edited_after_sending, true);
+  await as(id.docA, finish("k-2", id.caseA, true));
+  const c = (await db.query("select status, edited_after_sending from public.cases where id = $1", [id.caseA])).rows[0];
+  assert.deepEqual(c, { status: "sent", edited_after_sending: false });
+  assert.equal((await db.query("select corrected from public.email_log where idempotency_key = 'k-2'")).rows[0].corrected, true);
+});
+await test("sending a test case logs it as a test and saves nothing for learning", async () => {
+  const before = (await db.query("select count(*)::int as n from public.lab_examples")).rows[0].n;
+  await as(id.docA, finish("k-test", id.testA));
+  assert.equal((await db.query("select is_test from public.email_log where idempotency_key = 'k-test'")).rows[0].is_test, true);
+  assert.equal((await db.query("select count(*)::int as n from public.lab_examples")).rows[0].n, before);
 });
 
 console.log("The read-only check query");

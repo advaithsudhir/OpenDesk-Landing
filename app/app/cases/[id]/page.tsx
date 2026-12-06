@@ -14,7 +14,7 @@ export default async function CasePage({ params }: { params: Promise<{ id: strin
   const { supabase, user, lab, role } = await getAppContext();
   if (!lab) return <NoLab />;
 
-  const [caseRes, sectionsRes, unplacedRes, membersRes, queue, blanksRes, backupRes] = await Promise.all([
+  const [caseRes, sectionsRes, unplacedRes, membersRes, queue, blanksRes, backupRes, sendRes] = await Promise.all([
     supabase
       .from("cases")
       .select("*") // "*": works before and after the report_type migration
@@ -48,7 +48,13 @@ export default async function CasePage({ params }: { params: Promise<{ id: strin
       .eq("case_id", id)
       .eq("step", "transcription")
       .like("model", `%${BACKUP_MARK}`),
+    // The latest email of this report ("*": works before and after the sending migration).
+    supabase.from("email_log").select("*").eq("case_id", id).order("sent_at", { ascending: false }).limit(1),
   ]);
+  const last = sendRes.data?.[0];
+  const lastSend = last
+    ? { sent_at: last.sent_at as string, sent_by: (last.sent_by as string | null) ?? null, sent_to: last.sent_to as string, corrected: !!last.corrected }
+    : null;
   if (!caseRes.data) notFound();
 
   const reportType = getReportType(caseRes.data.report_type);
@@ -85,6 +91,7 @@ export default async function CasePage({ params }: { params: Promise<{ id: strin
     <CaseView
       caseInfo={caseRes.data}
       backupRecordings={backupRes.error ? 0 : backupRes.count ?? 0}
+      lastSend={lastSend}
       sections={sections}
       unplaced={(unplacedRes.data ?? []) as UnplacedItem[]}
       memberNames={memberNames}

@@ -19,6 +19,8 @@ import { ChevronLeft, MicIcon } from "./Icons";
 import ProcessingSheet from "./ProcessingSheet";
 import RecordingSheet, { type Mode } from "./RecordingSheet";
 import { unlockAudio } from "@/lib/app/micLevel";
+import { copyReport } from "@/lib/app/copyReport";
+import { reportSections, reportSectionsHtml, reportSectionsText } from "@/lib/report/email";
 import ShortcutHelp from "./ShortcutHelp";
 import VersionsSheet from "./VersionsSheet";
 
@@ -91,6 +93,7 @@ export default function CaseView({
   labName,
   blankOptions,
   backupRecordings = 0,
+  lastSend = null,
 }: {
   caseInfo: CaseInfo;
   sections: CaseSection[];
@@ -105,6 +108,8 @@ export default function CaseView({
   blankOptions: Record<string, string[]>;
   /** Recordings on this case transcribed by the backup speech-to-text. */
   backupRecordings?: number;
+  /** The latest email of this report (email_log), if it was sent. */
+  lastSend?: { sent_at: string; sent_by: string | null; sent_to: string; corrected: boolean } | null;
 }) {
   const router = useRouter();
   const rt = getReportType(caseInfo.report_type);
@@ -123,6 +128,7 @@ export default function CaseView({
   const [versionsFor, setVersionsFor] = useState<CaseSection | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [approveAsk, setApproveAsk] = useState(false);
+  const [correctedAsk, setCorrectedAsk] = useState(false);
   const [flash, setFlash] = useState<Set<string>>(new Set());
   const pendingFlash = useRef<string[] | null>(null);
   const lastChanged = useRef<SectionKey | null>(null);
@@ -151,7 +157,7 @@ export default function CaseView({
   const suggestionCount = items.filter((i) => i.kind === "suggestion").length;
   const safe = items.filter((i): i is Extract<ReviewItem, { kind: "suggestion" }> => i.kind === "suggestion" && isSafe(i.suggestion, i.section));
   const current = items.find((i) => i.id === currentId) ?? null;
-  const sheetOpen = !!(recording || processing || versionsFor || helpOpen || approveAsk);
+  const sheetOpen = !!(recording || processing || versionsFor || helpOpen || approveAsk || correctedAsk);
 
   const fail = (err: unknown) =>
     setError(err instanceof ApiError ? err.message : "Couldn't reach the server. Check your connection and try again.");
@@ -368,16 +374,6 @@ export default function CaseView({
             ? "Only a doctor can approve."
             : null;
 
-  /** Saves the approval (and the lab's de-identified style example). */
-  const saveApproval = async (prefix = "") => {
-    const res = await sendJson<{ is_test?: boolean }>(`/api/cases/${caseInfo.id}/approve`, "POST", {});
-    setNotice(
-      res.is_test
-        ? `${prefix}Approved. This is a test case, so nothing was saved for the lab to learn from. Email sending comes in Phase 5.`
-        : `${prefix}Approved. A copy without the biopsy number is saved as a style example for this lab. Email sending comes in Phase 5.`
-    );
-  };
-
   const setTestCase = async (on: boolean) => {
     setBusy("test");
     setError(null);
@@ -392,20 +388,48 @@ export default function CaseView({
     }
   };
 
-  const approve = async () => {
-    if (approveBlocked || busy) return;
-    // Never send with suggestions silently pending.
-    if (suggestionCount > 0) return setApproveAsk(true);
-    setBusy("approve");
+  const isSent = caseInfo.status === "sent";
+  const needsCorrection = isSent && caseInfo.edited_after_sending;
+  /** The last send failed: its message, shown with a Retry button. */
+  const [sendFailed, setSendFailed] = useState<string | null>(null);
+
+  /** Approve and email (the server checks everything again). */
+  const doSend = async (confirmCorrected: boolean) => {
+    setBusy("send");
     setError(null);
+    setSendFailed(null);
     try {
-      await saveApproval();
+      const res = await sendJson<{ sent_to: string; is_test: boolean; corrected: boolean; already_sent: boolean }>(
+        `/api/cases/${caseInfo.id}/send`,
+        "POST",
+        { confirm_corrected: confirmCorrected }
+      );
+      setNotice(
+        res.already_sent
+          ? "This report had already been sent; nothing was sent again."
+          : [
+              `${res.corrected ? "Corrected report sent" : "Approved and sent"} to ${res.sent_to}.`,
+              res.is_test
+                ? "Test case: nothing was saved for the lab to learn from."
+                : "A copy without the biopsy number is saved as a style example for this lab.",
+            ].join(" ")
+      );
       router.refresh();
     } catch (err) {
-      fail(err);
+      setSendFailed(err instanceof ApiError ? err.message : "Couldn't reach the server. Check your connection.");
     } finally {
       setBusy(null);
     }
+  };
+
+  /** After the readiness checks and pending suggestions: send, or ask first for a corrected report. */
+  const sendOrAsk = () => (needsCorrection ? setCorrectedAsk(true) : doSend(false));
+
+  const approve = async () => {
+    if (approveBlocked || busy || (isSent && !needsCorrection)) return;
+    // Never send with suggestions silently pending.
+    if (suggestionCount > 0) return setApproveAsk(true);
+    await sendOrAsk();
   };
 
   const keepAllAndApprove = async () => {
@@ -414,12 +438,28 @@ export default function CaseView({
     try {
       await sendJson(`/api/cases/${caseInfo.id}/keep-all`, "POST", {});
       setApproveAsk(false);
-      await saveApproval("All suggestions kept as said. ");
-      router.refresh();
+      setBusy(null);
+      await sendOrAsk();
     } catch (err) {
       fail(err);
     } finally {
-      setBusy(null);
+      setBusy((b) => (b === "keep-all" ? null : b));
+    }
+  };
+
+  /* ---------- Copy for HODO ---------- */
+
+  const [copied, setCopied] = useState(false);
+  const copyForHodo = async () => {
+    const parts = reportSections(rt, Object.fromEntries(sections.map((x) => [x.section_key, x.text])));
+    if (!parts.length) return setNotice("There's no report text to copy yet.");
+    try {
+      const how = await copyReport(reportSectionsHtml(parts), reportSectionsText(parts));
+      setCopied(true);
+      setNotice(how === "rich" ? "Copied. Paste it into HODO." : "Copied as plain text (this browser can't copy formatting).");
+      window.setTimeout(() => setCopied(false), 2500);
+    } catch {
+      setError("Couldn't copy. Allow clipboard access for this site, or select the text and copy it.");
     }
   };
 
@@ -564,6 +604,13 @@ export default function CaseView({
                 {busy === "accept-all" ? "Accepting…" : safe.length ? `Accept all safe (${safe.length})` : "Accept all safe"}
               </button>
             </div>
+          )}
+
+          {lastSend && (
+            <p className={styles.muted} style={{ fontSize: 14, margin: "8px 0 0" }}>
+              {lastSend.corrected ? "Corrected report sent" : "Sent"} {new Date(lastSend.sent_at).toLocaleString()}
+              {lastSend.sent_by ? ` by ${memberNames[lastSend.sent_by] ?? "a lab member"}` : ""} to {lastSend.sent_to}.
+            </p>
           )}
 
           {canReview && (
@@ -870,19 +917,71 @@ export default function CaseView({
 
       <div className={styles.stickyBottom}>
         <div className={styles.stickyInner}>
-          <button type="button" className={`${styles.button} ${styles.buttonBlock}`} disabled={!!approveBlocked || busy === "approve"} aria-describedby="approve-reason" onClick={approve}>
-            {busy === "approve" ? "Approving…" : caseInfo.approved_at ? "Approve again" : "Approve and email"}
+          {sendFailed && (
+            <div className={`${styles.notice} ${styles.noticeAmber}`} role="alert" style={{ marginBottom: 8 }}>
+              {sendFailed}{" "}
+              <button
+                type="button"
+                className={`${styles.textButton} ${styles.textButtonStrong}`}
+                disabled={busy === "send"}
+                onClick={() => doSend(needsCorrection)}
+              >
+                Retry
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            className={`${styles.button} ${styles.buttonBlock}`}
+            disabled={!!approveBlocked || !!busy || (isSent && !needsCorrection)}
+            aria-describedby="approve-reason"
+            onClick={approve}
+          >
+            {busy === "send" ? "Sending…" : needsCorrection ? "Send corrected report" : isSent ? "Sent" : "Approve and email"}
           </button>
           <p id="approve-reason" className={styles.stickyReason}>
             {approveBlocked ??
               (suggestionCount > 0
                 ? `${suggestionCount} suggestion${suggestionCount === 1 ? "" : "s"} not reviewed.`
-                : caseInfo.approved_at
-                  ? `Approved ${new Date(caseInfo.approved_at).toLocaleString()}. Email sending comes in Phase 5.`
-                  : "Email sending comes in Phase 5.")}
+                : needsCorrection
+                  ? "Edited after sending. Send the corrected report to the lab."
+                  : isSent
+                    ? `Sent${lastSend ? ` ${new Date(lastSend.sent_at).toLocaleString()}` : ""}.`
+                    : "Emails the report to the lab's report email.")}
           </p>
+          <button type="button" className={`${styles.textButton} ${styles.buttonBlock}`} style={{ width: "100%" }} onClick={copyForHodo}>
+            {copied ? "Copied ✓" : "Copy for HODO"}
+          </button>
         </div>
       </div>
+
+      {correctedAsk && (
+        <div className={styles.backdrop} style={{ alignItems: "center" }}>
+          <div className={styles.dialogCard} role="alertdialog" aria-modal="true" aria-labelledby="corrected-ask-title">
+            <h2 id="corrected-ask-title" className={styles.sheetTitle} style={{ textAlign: "left", marginBottom: 6 }}>
+              Send corrected report?
+            </h2>
+            <p className={styles.muted} style={{ margin: "0 0 16px", fontSize: 15 }}>
+              The report is emailed again to the lab, with “(Corrected)” in the subject. It replaces the one sent earlier.
+            </p>
+            <button
+              type="button"
+              className={`${styles.button} ${styles.buttonBlock}`}
+              autoFocus
+              disabled={busy === "send"}
+              onClick={() => {
+                setCorrectedAsk(false);
+                void doSend(true);
+              }}
+            >
+              Send corrected report
+            </button>
+            <button type="button" className={`${styles.textButton} ${styles.buttonBlock}`} style={{ width: "100%", marginTop: 6 }} onClick={() => setCorrectedAsk(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
 
       {approveAsk && (
         <div className={styles.backdrop} style={{ alignItems: "center" }}>
