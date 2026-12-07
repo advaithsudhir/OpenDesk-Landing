@@ -20,7 +20,6 @@ export function SiteHeader({ minimal = false }: { minimal?: boolean }) {
           <nav className={styles.nav} aria-label="Main">
             <Link href="/#how-it-works">How it works</Link>
             <Link href="/#security">Security</Link>
-            <Link href="/#pricing">Pricing</Link>
             <Link href="/#contact">Contact</Link>
           </nav>
         )}

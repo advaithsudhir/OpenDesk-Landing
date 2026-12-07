@@ -80,12 +80,6 @@ const SAFETY = [
   { title: "Reports stored in India", text: "Your lab’s data is stored in Mumbai. Speech and AI processing use providers listed on our privacy page." },
 ];
 
-const PLANS = [
-  { name: "Starter", price: "6,999", cases: "Up to 600 cases a month" },
-  { name: "Growth", price: "14,999", cases: "Up to 1,500 cases a month", featured: true },
-  { name: "Pro", price: "24,999", cases: "Up to 3,000 cases a month" },
-];
-
 export default function HomePage() {
   return (
     <SitePage>
@@ -220,32 +214,19 @@ export default function HomePage() {
         </div>
       </section>
 
-      {/* Pricing */}
-      <section id="pricing" className={`${styles.band} ${styles.bandWhite}`} aria-labelledby="pricing-title">
+      {/* Plans (prices on request) */}
+      <section id="plans" className={`${styles.bandTight} ${styles.bandWhite}`} aria-labelledby="plans-title">
         <div className={styles.container}>
-          <div className={styles.sectionIntro}>
-            <p className={styles.eyebrow}>Pricing</p>
-            <h2 id="pricing-title" className={styles.h2}>
-              Simple monthly plans, by case volume.
+          <div className={styles.sectionIntro} style={{ marginBottom: 24 }}>
+            <p className={styles.eyebrow}>Plans</p>
+            <h2 id="plans-title" className={styles.h2}>
+              Simple monthly plans based on how many cases your lab reports.
             </h2>
+            <p>Setup fee waived for early labs.</p>
           </div>
-          <div className={styles.grid3}>
-            {PLANS.map((p) => (
-              <div key={p.name} className={`${styles.card} ${styles.price} ${p.featured ? styles.priceFeatured : ""}`}>
-                <h3 className={styles.priceName}>{p.name}</h3>
-                <p className={styles.priceAmount}>
-                  ₹{p.price} <small>/ month</small>
-                </p>
-                <p className={styles.priceCases}>{p.cases}</p>
-              </div>
-            ))}
-          </div>
-          <ul className={styles.priceNotes}>
-            <li>Extra cases ₹8 each</li>
-            <li>Prices exclude 18% GST</li>
-            <li>Pay annually and get 2 months free</li>
-            <li>Setup fee waived for early labs</li>
-          </ul>
+          <Link href="#contact" className={`${styles.btn} ${styles.btnLarge}`}>
+            Book a demo for pricing
+          </Link>
         </div>
       </section>
 

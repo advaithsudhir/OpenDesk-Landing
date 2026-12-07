@@ -515,66 +515,6 @@
   text-underline-offset: 3px;
 }
 
-/* ---------- Pricing ---------- */
-
-.price {
-  display: flex;
-  flex-direction: column;
-}
-
-.priceFeatured {
-  border: 2px solid var(--accent);
-}
-
-.priceName {
-  margin: 0;
-  color: var(--navy);
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.priceAmount {
-  margin: 14px 0 0 !important;
-  color: var(--navy) !important;
-  font-family: var(--serif);
-  font-size: 40px !important;
-  line-height: 1.1;
-}
-
-.priceAmount small {
-  color: var(--muted);
-  font-family: var(--sans);
-  font-size: 15px;
-}
-
-.priceCases {
-  margin: 8px 0 0 !important;
-  font-size: 16px !important;
-}
-
-.priceNotes {
-  display: grid;
-  gap: 8px;
-  margin: 28px 0 0;
-  padding: 0;
-  list-style: none;
-  color: var(--muted);
-  font-size: 15px;
-}
-
-@media (min-width: 700px) {
-  .priceNotes {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-.priceNotes li::before {
-  content: "— ";
-  color: var(--accent);
-}
-
 /* ---------- About ---------- */
 
 .about {
