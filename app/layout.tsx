@@ -1,10 +1,6 @@
 import type { Metadata, Viewport } from "next";
-import { Inter, Source_Serif_4 } from "next/font/google";
+import { inter, serif } from "./fonts/fonts";
 import "./globals.css";
-
-// Self-hosted by Next (no request to Google from the visitor's browser).
-const inter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap" });
-const serif = Source_Serif_4({ subsets: ["latin"], weight: ["400", "500", "600"], variable: "--font-serif", display: "swap" });
 
 const siteUrl = "https://getopendesk.com";
 const title = "OpenDesk — Voice reporting for histopathology labs";

@@ -1,9 +1,8 @@
 import type { Metadata, Viewport } from "next";
-import { Inter } from "next/font/google";
+import { inter } from "../fonts/fonts";
 import { getAppContext, PAUSED_MESSAGE } from "@/lib/app/context";
 import styles from "./ui.module.css";
 
-const inter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap" });
 
 export const metadata: Metadata = {
   title: "OpenDesk",
