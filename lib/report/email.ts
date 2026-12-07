@@ -4,6 +4,7 @@
 // the sections, in report order, with the bold sections (Diagnosis) bold.
 
 import { sectionKeys, sectionLabel, isBold, type ReportType } from "../../config/report-types";
+import { emailLogoImg } from "../brand";
 
 export type ReportSection = { key: string; label: string; text: string; bold: boolean };
 
@@ -75,6 +76,7 @@ export function buildReportEmail(input: {
 <p style="${FONT} font-size: 14px; margin: 0 0 18px; padding-bottom: 12px; border-bottom: 1px solid #cccccc;"><strong>Biopsy number:</strong> ${escapeHtml(biopsyNo.trim())}</p>
 ${notes.map((n) => `<p style="${FONT} font-size: 14px; font-weight: bold; color: #9a3412; margin: 0 0 14px;">${escapeHtml(n)}</p>`).join("\n")}
 ${reportSectionsHtml(sections)}
+<div style="margin: 32px 0 0; padding-top: 16px; border-top: 1px solid #e5e5e5;">${emailLogoImg()}</div>
 </div>
 </body>
 </html>`;

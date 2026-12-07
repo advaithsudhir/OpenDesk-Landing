@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { requireStaff } from "@/lib/internal/staff";
 import { createClient } from "@/lib/supabase/server";
+import BrandLogo from "../site/BrandLogo";
 import site from "../site/site.module.css";
 import styles from "./internal.module.css";
 
@@ -27,7 +28,8 @@ export default async function InternalLayout({ children }: { children: React.Rea
     <div className={site.site}>
       <header className={styles.top}>
         <span className={styles.brand}>
-          OpenDesk<small>Internal</small>
+          <BrandLogo tone="white" height={28} />
+          <small>Internal</small>
         </span>
         <nav className={styles.nav} aria-label="Internal">
           <Link href="/internal">Labs</Link>

@@ -12,6 +12,7 @@
 // invited_by feed the onboarding checklist.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { emailLogoImg } from "../brand";
 
 import { INVITE_ROLES, isEmail, normaliseEmail, type InviteRole } from "./inviteRules";
 export { INVITE_ROLES, isEmail, normaliseEmail, type InviteRole };
@@ -48,9 +49,9 @@ export function inviteEmail(opts: { to: string; labName: string; link: string; r
     "",
     "The link works once and expires. If it has expired, ask your lab admin to resend it.",
   ].join("\n");
-  const html = `<!DOCTYPE html><html><body style="margin:0;padding:24px;background:#faf8f4;font-family:Arial,Helvetica,sans-serif;color:#1b2638;">
+  const html = `<!DOCTYPE html><html><body style="margin:0;padding:24px;background:#faf8f4;font-family:Arial,Helvetica,sans-serif;color:#13294b;">
 <div style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid #e4dfd5;border-radius:12px;padding:28px;">
-<p style="margin:0 0 18px;font-size:18px;font-weight:bold;color:#0e1b33;">OpenDesk</p>
+<div style="margin:0 0 22px;">${emailLogoImg()}</div>
 <p style="margin:0 0 12px;font-size:16px;">${esc(who)} to join <strong>${esc(opts.labName)}</strong> as ${roleWord}.</p>
 <p style="margin:0 0 22px;font-size:15px;color:#535e6e;">OpenDesk is voice reporting for histopathology: dictate grossing and microscopy, review, approve and send.</p>
 <p style="margin:0 0 22px;"><a href="${esc(opts.link)}" style="display:inline-block;background:#1f4e8c;color:#ffffff;text-decoration:none;font-weight:bold;padding:12px 20px;border-radius:8px;">Accept the invitation</a></p>

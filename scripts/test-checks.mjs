@@ -681,7 +681,14 @@ test("HTML: lab name, 'Histopathology Report', biopsy number, Diagnosis in bold,
   assert.match(e.html, /epithelium\.<br>No atypia\./);
   assert.match(e.text, /^DAD Lab\nHistopathology Report\nBiopsy number: B997\/26\n/);
   assert.match(e.text, /Diagnosis\nEpidermal inclusion cyst, right third toe\./);
-  assert.doesNotMatch(e.html + e.text, /OpenDesk/i, "no app branding");
+  // Clean: one small logo in the footer, after the report; no branding in the text version.
+  const imgs = e.html.match(/<img [^>]*>/g) ?? [];
+  assert.equal(imgs.length, 1, "one image");
+  assert.match(imgs[0], /src="https:\/\/getopendesk\.com\/brand\/opendesk-logo-917x200\.png"/);
+  assert.match(imgs[0], /width="180"/);
+  assert.match(imgs[0], /alt="OpenDesk"/);
+  assert.ok(e.html.indexOf(imgs[0]) > e.html.indexOf("Epidermal inclusion cyst"), "in the footer, after the diagnosis");
+  assert.doesNotMatch(e.text, /OpenDesk/i, "no branding in the text version");
 });
 test("test and corrected reports say so in the body too", () => {
   const e = buildReportEmail({ labName: "L", biopsyNo: "B1/26", sections: parts, isTest: true, corrected: true });
@@ -954,6 +961,7 @@ test("the invite email escapes the lab name", () => {
   assert.match(m.html, /&lt;b&gt;Lab&lt;\/b&gt;/);
   assert.doesNotMatch(m.html, /<b>Lab<\/b>/);
   assert.match(m.text, /as an admin/);
+  assert.match(m.html, /<img src="https:\/\/getopendesk\.com\/brand\/opendesk-logo-917x200\.png" width="180"[^>]*alt="OpenDesk"/, "the PNG logo at 180 px");
 });
 
 /* ------------------------------------------------------------------ */

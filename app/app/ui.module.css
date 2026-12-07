@@ -1185,3 +1185,19 @@ button.row {
   color: var(--secondary);
   background: rgba(120, 120, 128, 0.16);
 }
+
+/* Top bar: the OpenDesk logo, then the lab's name. */
+.appBrand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.appBrand .labName {
+  overflow: hidden;
+  padding-left: 10px;
+  border-left: 1px solid var(--divider);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

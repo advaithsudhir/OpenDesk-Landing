@@ -16,6 +16,14 @@ export const metadata: Metadata = {
   title,
   description,
   applicationName: "OpenDesk",
+  // Logo package in public/brand/ (from OpenDesk-logo/).
+  icons: {
+    icon: [
+      { url: "/brand/favicon.svg", type: "image/svg+xml" },
+      { url: "/brand/favicon.ico", sizes: "any" },
+    ],
+    apple: [{ url: "/brand/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
+  },
   openGraph: {
     title,
     description,
@@ -23,8 +31,14 @@ export const metadata: Metadata = {
     siteName: "OpenDesk",
     locale: "en_IN",
     type: "website",
+    images: [{ url: "/brand/og-image-1200x630.png", width: 1200, height: 630, alt: "OpenDesk — Voice reporting for pathology labs" }],
   },
-  twitter: { card: "summary_large_image", title, description },
+  twitter: {
+    card: "summary_large_image",
+    title,
+    description,
+    images: [{ url: "/brand/og-image-1200x630.png", alt: "OpenDesk — Voice reporting for pathology labs" }],
+  },
 };
 
 export const viewport: Viewport = {

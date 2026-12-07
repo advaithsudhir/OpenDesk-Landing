@@ -1,4 +1,5 @@
 import Link from "next/link";
+import BrandLogo from "../site/BrandLogo";
 import CaseMockup from "../site/CaseMockup";
 import styles from "../site/site.module.css";
 import auth from "./auth.module.css";
@@ -16,8 +17,7 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
       </a>
       <aside className={auth.brand}>
         <Link href="/" className={auth.brandLogo} aria-label="OpenDesk home">
-          <span className={auth.brandMark} aria-hidden="true" />
-          OpenDesk
+          <BrandLogo tone="white" height={30} />
         </Link>
         <div className={auth.brandBody}>
           <p className={auth.brandLine}>Voice reporting for pathology labs</p>

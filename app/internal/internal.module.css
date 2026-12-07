@@ -11,9 +11,9 @@
 }
 
 .brand {
-  font-family: var(--serif);
-  font-size: 18px;
-  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .brand small {

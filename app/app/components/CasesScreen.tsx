@@ -6,6 +6,7 @@ import type { CaseRow } from "@/lib/app/cases";
 import { dayKey, dayLabel, formatTime } from "@/lib/app/format";
 import { keyLabel, useHoldToTalk } from "@/lib/app/holdToTalk";
 import styles from "../ui.module.css";
+import AppBrand from "./AppBrand";
 import { ChevronRight, PlusIcon } from "./Icons";
 import NewCaseFlow from "./NewCaseFlow";
 import { unlockAudio } from "@/lib/app/micLevel";
@@ -81,7 +82,7 @@ export default function CasesScreen({
   return (
     <main className={styles.page}>
       <div className={styles.topBar}>
-        <span className={styles.labName}>{labName}</span>
+        <AppBrand labName={labName} />
         <button type="button" className={styles.iconButton} onClick={() => {
             unlockAudio();
             setNewCase(true);

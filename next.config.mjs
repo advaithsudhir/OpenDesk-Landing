@@ -4,6 +4,11 @@ const nextConfig = {
   // Development only; it has no effect on production builds.
   allowedDevOrigins: ["192.168.*.*", "10.*.*.*", "172.*.*.*"],
 
+  // Browsers and crawlers ask for /favicon.ico at the root: serve the brand icon.
+  async rewrites() {
+    return [{ source: "/favicon.ico", destination: "/brand/favicon.ico" }];
+  },
+
   // Never index the app, the internal console or account pages.
   async headers() {
     const noindex = [{ key: "X-Robots-Tag", value: "noindex, nofollow" }];

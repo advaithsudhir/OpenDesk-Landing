@@ -8,6 +8,7 @@ import { useMemo, useState } from "react";
 import type { CaseRow } from "@/lib/app/cases";
 import { dayLabel, formatTime } from "@/lib/app/format";
 import styles from "../ui.module.css";
+import AppBrand from "./AppBrand";
 import { PlusIcon } from "./Icons";
 
 const FILTERS = [
@@ -40,7 +41,7 @@ export default function CaseQueue({ cases, currentId, labName }: { cases: CaseRo
   return (
     <nav aria-label="Cases">
       <div className={styles.topBar}>
-        <span className={styles.labName}>{labName}</span>
+        <AppBrand labName={labName} />
         <Link href="/app" className={styles.iconButton} aria-label="All cases and new case">
           <PlusIcon size={22} />
         </Link>

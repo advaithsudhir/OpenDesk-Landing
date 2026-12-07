@@ -1,11 +1,11 @@
 import Link from "next/link";
+import BrandLogo from "./BrandLogo";
 import styles from "./site.module.css";
 
 export function Logo() {
   return (
     <Link href="/" className={styles.logo} aria-label="OpenDesk home">
-      <span className={styles.logoMark} aria-hidden="true" />
-      <span className={styles.logoText}>OpenDesk</span>
+      <BrandLogo tone="dark" height={30} markBelow={350} />
     </Link>
   );
 }
@@ -45,7 +45,12 @@ export function SiteFooter() {
   return (
     <footer className={styles.footer}>
       <div className={`${styles.container} ${styles.footerInner}`}>
-        <span>© {new Date().getFullYear()} OpenDesk</span>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 16 }}>
+          <Link href="/" aria-label="OpenDesk home" style={{ lineHeight: 0 }}>
+            <BrandLogo tone="white" height={28} />
+          </Link>
+          <span>© {new Date().getFullYear()} OpenDesk</span>
+        </span>
         <nav className={styles.footerLinks} aria-label="Footer">
           <Link href="/privacy">Privacy</Link>
           <Link href="/#contact">Contact</Link>
