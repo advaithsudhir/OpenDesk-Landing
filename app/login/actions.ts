@@ -2,7 +2,7 @@
 
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { currentSiteUrl } from "@/lib/supabase/siteUrl";
+import { currentSiteUrl, safeNextPath } from "@/lib/supabase/siteUrl";
 
 export type LoginState = { error: string | null };
 
@@ -38,7 +38,13 @@ export async function login(_prevState: LoginState, formData: FormData): Promise
     return { error: "We couldn't log you in just now. Please try again, or contact your lab admin." };
   }
 
-  redirect("/app");
+  // Two-step login: an authenticator app is set up, so ask for its code.
+  const next = safeNextPath(String(formData.get("next") || ""));
+  const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+  if (aal?.nextLevel === "aal2" && aal.currentLevel !== "aal2") {
+    redirect(`/login/verify?next=${encodeURIComponent(next)}`);
+  }
+  redirect(next);
 }
 
 export type LinkState = { error: string | null; sent: boolean };

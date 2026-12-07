@@ -14,9 +14,9 @@ import {
 import { histopathology } from "@/config/report-types";
 import { formatWhen, SECTION_LABELS, SECTION_ORDER } from "@/lib/app/format";
 import HoldKeySetting from "./HoldKeySetting";
+import MembersSection, { type MemberRow } from "./MembersSection";
 import styles from "../ui.module.css";
 
-const ROLE_LABELS: Record<string, string> = { admin: "Admin", doctor: "Doctor", staff: "Staff" };
 
 export default function SettingsScreen({
   lab,
@@ -34,7 +34,7 @@ export default function SettingsScreen({
     heading_words: Record<string, string[]>;
     test_biopsy_numbers: string[];
   };
-  members: { id: string; name: string; role: string; isYou: boolean }[];
+  members: MemberRow[];
   isAdmin: boolean;
   canEditGlossary: boolean;
   /** Glossary words added automatically: lower-case word → date added. */
@@ -285,18 +285,26 @@ export default function SettingsScreen({
 
       <HoldKeySetting />
 
-      <h2 className={styles.groupLabel}>Members</h2>
-      <div className={styles.group}>
-        {members.map((m) => (
-          <div key={m.id} className={styles.row}>
-            <span className={styles.rowMain}>
-              {m.name}
-              {m.isYou && <span className={styles.muted}> (you)</span>}
-            </span>
-            <span className={styles.rowTime}>{ROLE_LABELS[m.role] ?? m.role}</span>
+      <MembersSection members={members} isAdmin={isAdmin} />
+
+      {canEditGlossary && (
+        <>
+          <h2 className={styles.groupLabel}>Your account</h2>
+          <div className={styles.group}>
+            <a href="/account/security?next=/app/settings" className={styles.row}>
+              <span className={styles.rowMain}>
+                Two-step login
+                <span className={styles.rowSub} style={{ display: "block", whiteSpace: "normal" }}>
+                  Optional: a code from an authenticator app after your password.
+                </span>
+              </span>
+              <span className={styles.chevron} aria-hidden="true">
+                ›
+              </span>
+            </a>
           </div>
-        ))}
-      </div>
+        </>
+      )}
 
       <div className={styles.group} style={{ marginTop: 32 }}>
         <form action={logout}>

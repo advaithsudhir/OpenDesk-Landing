@@ -3,12 +3,21 @@
 import Link from "next/link";
 import { useActionState, useState } from "react";
 import { login, sendPasswordReset, sendSignInLink, type LinkState, type LoginState } from "./actions";
+import PasswordField from "./PasswordField";
 import styles from "../site/site.module.css";
 
 const initialState: LoginState = { error: null };
 const initialLink: LinkState = { error: null, sent: false };
 
-export default function LoginForm({ linkFailed = false, startForgot = false }: { linkFailed?: boolean; startForgot?: boolean }) {
+export default function LoginForm({
+  linkFailed = false,
+  startForgot = false,
+  next = "/app",
+}: {
+  linkFailed?: boolean;
+  startForgot?: boolean;
+  next?: string;
+}) {
   const [mode, setMode] = useState<"login" | "forgot">(startForgot ? "forgot" : "login");
   const [state, formAction, pending] = useActionState(login, initialState);
   const [linkState, linkAction, linkPending] = useActionState(sendSignInLink, initialLink);
@@ -35,7 +44,7 @@ export default function LoginForm({ linkFailed = false, startForgot = false }: {
             If that address has an account, a reset link is on its way. Open it on this device.
           </p>
         )}
-        <button className={`${styles.btn} ${styles.btnLarge}`} type="submit" disabled={resetPending}>
+        <button className={`${styles.btn} ${styles.btnLarge}`} type="submit" disabled={resetPending} aria-busy={resetPending}>
           {resetPending ? "Sending…" : "Email me a reset link"}
         </button>
         <button type="button" className={styles.linkButton} onClick={() => setMode("login")}>
@@ -47,21 +56,22 @@ export default function LoginForm({ linkFailed = false, startForgot = false }: {
 
   return (
     <form action={formAction} className={styles.authForm}>
+      <input type="hidden" name="next" value={next} />
       <label className={styles.field}>
         Email
         <input className={styles.input} type="email" name="email" required autoComplete="email" autoFocus />
       </label>
-      <div style={{ display: "grid", gap: 6 }}>
-        <div className={styles.authRow}>
-          <label htmlFor="password" style={{ color: "var(--navy)", fontSize: 14, fontWeight: 600 }}>
-            Password
-          </label>
+      <PasswordField
+        id="password"
+        name="password"
+        label="Password"
+        autoComplete="current-password"
+        extra={
           <button type="button" className={styles.linkButton} onClick={() => setMode("forgot")}>
             Forgot password?
           </button>
-        </div>
-        <input id="password" className={styles.input} type="password" name="password" required autoComplete="current-password" />
-      </div>
+        }
+      />
 
       {linkFailed && !state.error && !linkState.sent && (
         <p className={styles.formError} role="alert">
@@ -79,11 +89,11 @@ export default function LoginForm({ linkFailed = false, startForgot = false }: {
         </p>
       )}
 
-      <button className={`${styles.btn} ${styles.btnLarge}`} type="submit" disabled={busy}>
+      <button className={`${styles.btn} ${styles.btnLarge}`} type="submit" disabled={busy} aria-busy={pending}>
         {pending ? "Logging in…" : "Log in"}
       </button>
       <div className={styles.divider}>or</div>
-      <button className={`${styles.btnOutline} ${styles.btnLarge}`} type="submit" formAction={linkAction} formNoValidate disabled={busy}>
+      <button className={`${styles.btnOutline} ${styles.btnLarge}`} type="submit" formAction={linkAction} formNoValidate disabled={busy} aria-busy={linkPending}>
         {linkPending ? "Sending…" : "Email me a sign-in link instead"}
       </button>
       <p className={styles.authFoot}>

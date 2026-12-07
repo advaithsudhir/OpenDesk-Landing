@@ -30,8 +30,12 @@ await db.exec(`
   );
   create function auth.uid() returns uuid language sql stable as
     $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+  -- The signed-in user's token claims (aal: aal1, or aal2 after two-step login).
+  create function auth.jwt() returns jsonb language sql stable as
+    $$ select coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb $$;
   grant usage on schema public, auth to anon, authenticated;
   grant execute on function auth.uid() to anon, authenticated;
+  grant execute on function auth.jwt() to anon, authenticated;
 `);
 
 const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
@@ -101,21 +105,22 @@ async function test(name, fn) {
     failed++;
     console.log(`  ✗ ${name}\n      ${String(err.message).split("\n").join("\n      ")}`);
   } finally {
-    await db.exec("reset role; select set_config('request.jwt.claim.sub', '', false);");
+    await db.exec("reset role; select set_config('request.jwt.claim.sub', '', false); select set_config('request.jwt.claims', '', false);");
   }
 }
 /** Runs SQL as a logged-in user (database rules apply). */
-async function as(userId, sql, params = []) {
-  await db.exec(`set role authenticated; select set_config('request.jwt.claim.sub', '${userId}', false);`);
+async function as(userId, sql, params = [], { aal = "aal1" } = {}) {
+  const claims = JSON.stringify({ sub: userId, role: "authenticated", aal });
+  await db.exec(`set role authenticated; select set_config('request.jwt.claim.sub', '${userId}', false); select set_config('request.jwt.claims', '${claims}', false);`);
   try {
     return (await db.query(sql, params)).rows;
   } finally {
-    await db.exec("reset role; select set_config('request.jwt.claim.sub', '', false);");
+    await db.exec("reset role; select set_config('request.jwt.claim.sub', '', false); select set_config('request.jwt.claims', '', false);");
   }
 }
-const refused = async (userId, sql, params = []) => {
+const refused = async (userId, sql, params = [], opts) => {
   try {
-    await as(userId, sql, params);
+    await as(userId, sql, params, opts);
   } catch {
     return true;
   }
@@ -254,6 +259,50 @@ await test("sending a test case logs it as a test and saves nothing for learning
   await as(id.docA, finish("k-test", id.testA));
   assert.equal((await db.query("select is_test from public.email_log where idempotency_key = 'k-test'")).rows[0].is_test, true);
   assert.equal((await db.query("select count(*)::int as n from public.lab_examples")).rows[0].n, before);
+});
+
+console.log("Invites, welcome and deactivated members");
+const invitee = "aaaaaaaa-0000-0000-0000-0000000000f1";
+await db.exec(`
+  insert into auth.users (id, email) values ('${invitee}', 'new-doc@example.test');
+  insert into public.lab_members (lab_id, user_id, role, invited_at, invited_by) values ('${id.labA}', '${invitee}', 'doctor', now(), '${id.docA}');
+`);
+await test("an invited person finishes joining: name saved, accepted and first login recorded", async () => {
+  await as(invitee, "select public.accept_invite('Dr New Person')");
+  const m = (await db.query("select full_name, accepted_at is not null as accepted, first_login_at is not null as logged_in from public.lab_members where user_id = $1", [invitee])).rows[0];
+  assert.deepEqual(m, { full_name: "Dr New Person", accepted: true, logged_in: true });
+  assert.equal((await db.query("select full_name from public.profiles where id = $1", [invitee])).rows[0].full_name, "Dr New Person");
+});
+await test("invite and login dates can't be set directly from the app, even by the lab's admin", async () => {
+  // A doctor or the member themselves: no update policy, nothing changes.
+  await as(id.docA, "update public.lab_members set accepted_at = null where user_id = $1", [invitee]);
+  await as(invitee, "update public.lab_members set first_login_at = null where user_id = $1", [invitee]);
+  const m = (await db.query("select accepted_at is not null as a, first_login_at is not null as f from public.lab_members where user_id = $1", [invitee])).rows[0];
+  assert.deepEqual(m, { a: true, f: true });
+  // A lab admin may change members (role, name) but not these dates: the guard refuses.
+  await db.exec(`update public.lab_members set role = 'admin' where user_id = '${id.staffA}'`);
+  try {
+    assert.ok(await refused(id.staffA, "update public.lab_members set accepted_at = null where user_id = $1", [invitee]));
+    assert.ok(await refused(id.staffA, "update public.lab_members set deactivated_at = now() where user_id = $1", [invitee]));
+  } finally {
+    await db.exec(`update public.lab_members set role = 'staff' where user_id = '${id.staffA}'`);
+  }
+});
+await test("the welcome is marked done only for the person themselves", async () => {
+  await as(invitee, "select public.complete_welcome()");
+  const rows = (await db.query("select id, welcome_completed_at is not null as done from public.profiles where id in ($1, $2) order by id", [invitee, id.staffA])).rows;
+  assert.deepEqual(Object.fromEntries(rows.map((r) => [r.id, r.done])), { [invitee]: true, [id.staffA]: false });
+});
+await test("a deactivated member sees nothing in the lab and can't reactivate themselves", async () => {
+  assert.ok((await as(invitee, "select id from public.cases")).length > 0, "active: sees the lab's cases");
+  await db.exec(`update public.lab_members set deactivated_at = now() where user_id = '${invitee}'`);
+  assert.equal((await as(invitee, "select id from public.cases")).length, 0);
+  assert.equal((await as(invitee, "select id from public.lab_examples")).length, 0);
+  assert.equal((await as(invitee, "select * from public.lab_members")).length, 0);
+  assert.equal((await as(invitee, "select public.lab_role($1) as r", [id.labA]))[0].r, null);
+  const changed = await as(invitee, "update public.lab_members set deactivated_at = null where user_id = $1 returning user_id", [invitee]).catch(() => []);
+  assert.equal(changed.length, 0);
+  assert.equal((await db.query("select deactivated_at is not null as off from public.lab_members where user_id = $1", [invitee])).rows[0].off, true);
 });
 
 console.log("The read-only check query");

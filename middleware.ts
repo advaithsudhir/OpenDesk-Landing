@@ -29,22 +29,34 @@ export async function middleware(request: NextRequest) {
   } = await supabase.auth.getUser();
 
   const path = request.nextUrl.pathname;
-  if (!user && path.startsWith("/app")) {
+  const go = (pathname: string, search = "") => {
     const url = request.nextUrl.clone();
-    url.pathname = "/login";
+    url.pathname = pathname;
+    url.search = search;
     return NextResponse.redirect(url);
+  };
+  if (!user && (path.startsWith("/app") || path.startsWith("/account"))) {
+    return go("/login", `?next=${encodeURIComponent(path)}`);
   }
+  // (/internal: logged-out visitors get the page's 404, never a login prompt.)
+
+  // Two-step login: an authenticator app is set up but its code hasn't been
+  // entered in this session yet.
+  if (user && (path.startsWith("/app") || path.startsWith("/account") || path.startsWith("/internal"))) {
+    const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+    if (aal?.nextLevel === "aal2" && aal.currentLevel !== "aal2") {
+      return go("/login/verify", `?next=${encodeURIComponent(path)}`);
+    }
+  }
+
   // Signed-in users skip the website and the login page.
   if (user && (path === "/" || path === "/login")) {
-    const url = request.nextUrl.clone();
-    url.pathname = "/app";
-    url.search = "";
-    return NextResponse.redirect(url);
+    return go("/app");
   }
 
   return response;
 }
 
 export const config = {
-  matcher: ["/", "/login", "/app/:path*"],
+  matcher: ["/", "/login", "/app/:path*", "/account/:path*", "/internal/:path*"],
 };

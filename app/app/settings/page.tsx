@@ -1,4 +1,5 @@
 import { canEditContent, getAppContext } from "@/lib/app/context";
+import { createAdminClient } from "@/lib/supabase/admin";
 import NoLab from "../components/NoLab";
 import SettingsScreen from "../components/SettingsScreen";
 import TabBar from "../components/TabBar";
@@ -13,11 +14,24 @@ export default async function SettingsPage() {
   const { data: learnedRows } = await supabase.from("glossary_learning").select("*").eq("lab_id", lab.id).is("removed_at", null);
   const learned = Object.fromEntries((learnedRows ?? []).map((r) => [r.term_key as string, r.added_at as string]));
 
-  const { data: members } = await supabase
-    .from("lab_members")
-    .select("user_id, full_name, role")
-    .eq("lab_id", lab.id)
-    .order("full_name");
+  // "*": works before and after the onboarding migration (invites, deactivation).
+  const { data: memberRows } = await supabase.from("lab_members").select("*").eq("lab_id", lab.id).order("full_name");
+  const members = (memberRows ?? []).filter((m) => !m.deactivated_at);
+
+  // Admins see who hasn't accepted their invite yet, by email (service role: auth emails).
+  const pendingEmails: Record<string, string> = {};
+  if (role === "admin") {
+    const pending = members.filter((m) => m.invited_at && !m.accepted_at);
+    if (pending.length) {
+      const admin = createAdminClient();
+      await Promise.all(
+        pending.map(async (m) => {
+          const { data } = await admin.auth.admin.getUserById(m.user_id);
+          if (data.user?.email) pendingEmails[m.user_id] = data.user.email;
+        })
+      );
+    }
+  }
 
   return (
     <>
@@ -30,12 +44,17 @@ export default async function SettingsPage() {
           heading_words: lab.heading_words,
           test_biopsy_numbers: lab.test_biopsy_numbers,
         }}
-        members={(members ?? []).map((m) => ({
-          id: m.user_id,
-          name: m.full_name || (m.user_id === user.id ? user.email ?? "You" : "Unnamed member"),
-          role: m.role,
-          isYou: m.user_id === user.id,
-        }))}
+        members={members.map((m) => {
+          const pending = !!m.invited_at && !m.accepted_at;
+          return {
+            id: m.user_id,
+            name: m.full_name || pendingEmails[m.user_id] || (m.user_id === user.id ? user.email ?? "You" : "Unnamed member"),
+            role: m.role,
+            isYou: m.user_id === user.id,
+            pending,
+            invitedAt: (m.invited_at as string | null) ?? null,
+          };
+        })}
         isAdmin={role === "admin"}
         canEditGlossary={canEditContent(role)}
         email={user.email ?? null}

@@ -22,6 +22,7 @@ import { levelFromRms, NoSoundWatch } from "../lib/app/micLevel.ts";
 import { buildReportEmail, reportSections, reportSectionsHtml, reportSectionsText, reportSubject } from "../lib/report/email.ts";
 import { sendIdempotencyKey, sendReport } from "../lib/report/send.ts";
 import { checkDemoRequest, demoRequestEmail, DEMO_REQUEST_TO, RateLimiter } from "../lib/site/demoRequest.ts";
+import { inviteEmail, inviteToLab } from "../lib/app/invites.ts";
 import { applySuggestion, rebase, recheck, StaleSuggestionError } from "../lib/pipeline/suggestions.ts";
 
 const DAD_PATTERN = "^B\\d{3,5}/\\d{2}$";
@@ -850,6 +851,105 @@ test("the email to the team: subject with lab and city, every field, HTML escape
   assert.match(e.html, /&lt;b&gt;Lab&lt;\/b&gt;/);
   for (const v of ["Asha Nair", "Trivandrum", "+91 98765 43210", "asha@lab.example", "300–600"]) assert.match(e.text, new RegExp(v.replace(/[+]/g, "\\+")));
   assert.equal(DEMO_REQUEST_TO, "advaithsudhir@gmail.com");
+});
+
+/* ------------------------------------------------------------------ */
+console.log("Inviting people");
+// A fake service-role client: auth.admin.generateLink and lab_members.
+function fakeAdmin({ existingEmails = [], members = [], linkFails = false } = {}) {
+  const calls = { links: [], writes: [] };
+  const users = new Map(existingEmails.map((e, i) => [e, `u-existing-${i}`]));
+  const table = (name) => {
+    const filters = {};
+    const q = {
+      select: () => q,
+      eq: (c, v) => ((filters[c] = v), q),
+      maybeSingle: async () => ({ data: members.find((m) => Object.entries(filters).every(([c, v]) => m[c] === v)) ?? null, error: null }),
+      insert: async (row) => (calls.writes.push({ op: "insert", table: name, row }), members.push(row), { error: null }),
+      update: (row) => ({ eq: () => ({ eq: async () => (calls.writes.push({ op: "update", table: name, row }), { error: null }) }) }),
+    };
+    return q;
+  };
+  return {
+    calls,
+    from: table,
+    auth: {
+      admin: {
+        async generateLink({ type, email, options }) {
+          calls.links.push({ type, email, redirectTo: options?.redirectTo });
+          if (linkFails) return { data: {}, error: { status: 500, message: "boom" } };
+          if (type === "invite" && users.has(email)) return { data: {}, error: { status: 422, message: "A user with this email address has already been registered" } };
+          if (!users.has(email)) users.set(email, `u-${users.size + 1}`);
+          return { data: { user: { id: users.get(email) }, properties: { hashed_token: `hash-${type}-${email}` } }, error: null };
+        },
+      },
+    },
+  };
+}
+const fakeMail = (ok = true) => {
+  const sent = [];
+  return { sent, mailer: async (m) => (sent.push(m), ok ? { ok: true } : { ok: false, error: "Resend down" }) };
+};
+const invite = (admin, mail, over = {}) =>
+  inviteToLab({ admin, mailer: mail.mailer, site: "https://getopendesk.com", labId: "lab-a", labName: "DAD Lab", email: "New.Doc@Example.com ", role: "doctor", invitedBy: "admin-1", invitedByName: "Dr Admin", ...over });
+
+await testAsync("a new address: Supabase invite link, membership with invite date, branded email to /accept-invite", async () => {
+  const admin = fakeAdmin();
+  const mail = fakeMail();
+  const r = await invite(admin, mail);
+  assert.equal(r.ok, true);
+  assert.equal(r.existingAccount, false);
+  assert.deepEqual(admin.calls.links.map((l) => l.type), ["invite"]);
+  assert.equal(admin.calls.links[0].email, "new.doc@example.com", "email normalised");
+  const w = admin.calls.writes[0];
+  assert.equal(w.op, "insert");
+  assert.deepEqual({ lab: w.row.lab_id, role: w.row.role, by: w.row.invited_by }, { lab: "lab-a", role: "doctor", by: "admin-1" });
+  assert.ok(w.row.invited_at);
+  const m = mail.sent[0];
+  assert.equal(m.to, "new.doc@example.com");
+  assert.equal(m.subject, "Join DAD Lab on OpenDesk");
+  const link = new URL(m.text.match(/https:\/\/\S+/)[0]);
+  assert.equal(link.pathname, "/accept-invite");
+  assert.deepEqual([link.searchParams.get("t"), link.searchParams.get("lab"), link.searchParams.get("th")], ["invite", "DAD Lab", "hash-invite-new.doc@example.com"]);
+  assert.match(m.text, /Dr Admin has invited you/);
+  assert.match(m.text, /ask your lab admin to resend/i);
+});
+await testAsync("an existing account (e.g. another lab): a sign-in link instead, still added to this lab", async () => {
+  const admin = fakeAdmin({ existingEmails: ["new.doc@example.com"] });
+  const mail = fakeMail();
+  const r = await invite(admin, mail);
+  assert.equal(r.ok, true);
+  assert.equal(r.existingAccount, true);
+  assert.deepEqual(admin.calls.links.map((l) => l.type), ["invite", "magiclink"]);
+  assert.match(mail.sent[0].text, /t=magiclink/);
+  assert.equal(admin.calls.writes[0].op, "insert");
+});
+await testAsync("resending to someone who hasn't joined refreshes the date; an accepted member keeps their role", async () => {
+  const pending = fakeAdmin({ existingEmails: ["new.doc@example.com"], members: [{ lab_id: "lab-a", user_id: "u-existing-0", accepted_at: null, deactivated_at: null }] });
+  await invite(pending, fakeMail(), { role: "staff" });
+  assert.deepEqual(pending.calls.writes[0].row.role, "staff");
+  const accepted = fakeAdmin({ existingEmails: ["new.doc@example.com"], members: [{ lab_id: "lab-a", user_id: "u-existing-0", accepted_at: "2026-12-01", deactivated_at: null }] });
+  await invite(accepted, fakeMail(), { role: "staff" });
+  assert.equal(accepted.calls.writes[0].row.role, undefined, "role not changed");
+});
+await testAsync("refused: a bad address, a deactivated member; and a failed email is reported", async () => {
+  const a1 = fakeAdmin();
+  const r1 = await invite(a1, fakeMail(), { email: "not-an-email" });
+  assert.equal(r1.ok, false);
+  assert.equal(a1.calls.links.length, 0);
+  const a2 = fakeAdmin({ existingEmails: ["new.doc@example.com"], members: [{ lab_id: "lab-a", user_id: "u-existing-0", accepted_at: "x", deactivated_at: "2026-12-01" }] });
+  const m2 = fakeMail();
+  const r2 = await invite(a2, m2);
+  assert.match(r2.error, /deactivated/);
+  assert.equal(m2.sent.length, 0);
+  const r3 = await invite(fakeAdmin(), fakeMail(false));
+  assert.match(r3.error, /couldn't be sent/);
+});
+test("the invite email escapes the lab name", () => {
+  const m = inviteEmail({ to: "a@b.c", labName: "<b>Lab</b>", link: "https://getopendesk.com/accept-invite?th=x", role: "admin" });
+  assert.match(m.html, /&lt;b&gt;Lab&lt;\/b&gt;/);
+  assert.doesNotMatch(m.html, /<b>Lab<\/b>/);
+  assert.match(m.text, /as an admin/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

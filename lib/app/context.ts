@@ -4,6 +4,8 @@ import { createClient } from "@/lib/supabase/server";
 
 export type Role = "doctor" | "staff" | "admin";
 
+export type LabStatus = "trial" | "active" | "paused";
+
 export type Lab = {
   id: string;
   name: string;
@@ -15,13 +17,18 @@ export type Lab = {
   heading_words: Record<string, string[]>;
   /** Biopsy numbers marked as test: their cases are test cases (after migration 20261210). */
   test_biopsy_numbers: string[];
+  /** Set by OpenDesk (after migration 20261213). A paused lab can view but not dictate or send. */
+  status: LabStatus;
+  /** Shown at the top of emailed reports instead of the lab name, when set. */
+  report_header: string | null;
 };
 
 /**
  * The logged-in user, their lab and role, for the /app screens. Uses the
- * user's own session, so every database rule applies. Redirects to /login
- * if logged out. `lab` is null if they aren't in a lab. A user in several
- * labs gets the first by name, as everywhere else in the app.
+ * user's own session, so every database rule applies (a deactivated
+ * member sees no lab). Redirects to /login if logged out. `lab` is null if
+ * they aren't in a lab. A user in several labs gets the first by name, as
+ * everywhere else in the app.
  */
 export const getAppContext = cache(async () => {
   const supabase = await createClient();
@@ -30,18 +37,26 @@ export const getAppContext = cache(async () => {
   } = await supabase.auth.getUser();
   if (!user) redirect("/login");
 
-  // labs(*) so this keeps working whichever migrations have been run.
-  const { data, error } = await supabase
-    .from("lab_members")
-    .select("role, full_name, labs ( * )")
-    .eq("user_id", user.id);
+  // "*" so this keeps working whichever migrations have been run.
+  const { data, error } = await supabase.from("lab_members").select("*, labs ( * )").eq("user_id", user.id);
   if (error) console.error("getAppContext: reading lab_members failed", { code: error.code });
 
   const memberships = (data ?? [])
-    .map((m) => ({ role: m.role as Role, fullName: m.full_name as string | null, lab: m.labs as unknown as Lab | null }))
-    .filter((m): m is { role: Role; fullName: string | null; lab: Lab } => m.lab !== null)
+    .filter((m) => !m.deactivated_at)
+    .map((m) => ({
+      role: m.role as Role,
+      fullName: m.full_name as string | null,
+      firstLoginAt: (m.first_login_at as string | null | undefined) ?? null,
+      lab: m.labs as unknown as Lab | null,
+    }))
+    .filter((m): m is { role: Role; fullName: string | null; firstLoginAt: string | null; lab: Lab } => m.lab !== null)
     .sort((a, b) => a.lab.name.localeCompare(b.lab.name));
   const first = memberships[0] ?? null;
+
+  // The onboarding checklist's "first login" (once; the column exists after migration 20261212).
+  if (first && data?.[0] && "first_login_at" in data[0] && !first.firstLoginAt) {
+    await supabase.rpc("mark_first_login");
+  }
 
   return {
     supabase,
@@ -53,10 +68,25 @@ export const getAppContext = cache(async () => {
           glossary: first.lab.glossary ?? [],
           heading_words: first.lab.heading_words ?? {},
           test_biopsy_numbers: first.lab.test_biopsy_numbers ?? [],
+          status: (first.lab.status ?? "active") as LabStatus,
+          report_header: first.lab.report_header ?? null,
         }
       : null,
     role: first?.role ?? null,
+    fullName: first?.fullName ?? null,
   };
 });
 
 export const canEditContent = (role: Role | null) => role === "doctor" || role === "admin";
+
+/** The message shown (and returned by the API) when a paused lab tries to dictate or send. */
+export const PAUSED_MESSAGE =
+  "This lab's OpenDesk account is paused. You can still view cases, but dictation and sending are turned off. Please contact OpenDesk.";
+
+/** Whether the signed-in user still has the first-time welcome to see (false before migration 20261212). */
+export async function needsWelcome(): Promise<boolean> {
+  const { supabase, user } = await getAppContext();
+  const { data, error } = await supabase.from("profiles").select("*").eq("id", user.id).maybeSingle();
+  if (error || !data || !("welcome_completed_at" in data)) return false;
+  return !data.welcome_completed_at;
+}
