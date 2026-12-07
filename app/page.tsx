@@ -162,6 +162,19 @@ export default function HomePage() {
         </div>
       </section>
 
+      {/* Developed with (a modest credit, not an endorsement) */}
+      <section className={styles.partnerBand} aria-label="Developed with">
+        <div className={`${styles.container} ${styles.partner}`}>
+          <span className={styles.partnerLogo}>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/brand/partners/dad-lab-logo.png" alt="DAD Lab logo" width={70} height={72} />
+          </span>
+          <p className={styles.partnerText}>
+            Developed with pathologists at DAD Lab (Doctors Advanced Diagnostics), Vattiyoorkavu, Trivandrum.
+          </p>
+        </div>
+      </section>
+
       {/* Features */}
       <section className={`${styles.band} ${styles.bandWhite}`} aria-labelledby="features-title">
         <div className={styles.container}>

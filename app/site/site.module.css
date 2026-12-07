@@ -871,3 +871,49 @@
   padding-top: 10px;
   padding-bottom: 10px;
 }
+
+/* "Developed with": one quiet centred row; logo above text on phones. */
+.partnerBand {
+  padding: 56px 0;
+  border-top: 1px solid var(--border);
+}
+
+.partner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  text-align: center;
+}
+
+.partnerLogo {
+  flex: none;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #fff;
+  line-height: 0;
+}
+
+.partnerLogo img {
+  display: block;
+  width: auto;
+  height: 72px;
+}
+
+.partnerText {
+  margin: 0;
+  max-width: 560px;
+  color: var(--muted);
+  font-size: 17px;
+  line-height: 1.6;
+}
+
+@media (min-width: 700px) {
+  .partner {
+    flex-direction: row;
+    gap: 28px;
+    text-align: left;
+  }
+}
