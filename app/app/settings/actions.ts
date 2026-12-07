@@ -114,3 +114,20 @@ export async function removeGlossaryTerm(term: string): Promise<ActionResult> {
   }
   return result;
 }
+
+/** Lets OpenDesk support see this lab's cases for 24 hours (lab admins only; the database checks). */
+export async function grantSupportAccess(): Promise<ActionResult> {
+  const { supabase, lab, role } = await getAppContext();
+  if (!lab) return { error: "You're not part of a lab." };
+  if (role !== "admin") return { error: "Only a lab admin can allow support access." };
+  const { error } = await supabase.rpc("grant_support_access", { p_lab_id: lab.id });
+  return error ? { error: "Support access couldn't be turned on." } : ok();
+}
+
+export async function revokeSupportAccess(): Promise<ActionResult> {
+  const { supabase, lab, role } = await getAppContext();
+  if (!lab) return { error: "You're not part of a lab." };
+  if (role !== "admin") return { error: "Only a lab admin can end support access." };
+  const { error } = await supabase.rpc("revoke_support_access", { p_lab_id: lab.id });
+  return error ? { error: "Support access couldn't be ended." } : ok();
+}

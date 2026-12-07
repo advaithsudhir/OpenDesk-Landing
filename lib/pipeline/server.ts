@@ -132,6 +132,7 @@ export async function loadLabContext(
       (t) => (t.report_type ?? "histopathology") === reportType && keys.has(t.section_key)
     ),
     biopsyPattern: (lab.data.biopsy_pattern as string | null) ?? null,
+    paused: lab.data.status === "paused",
     matchDecimals: (lab.data.match_decimals as boolean | null) ?? true,
     headingWords: (lab.data.heading_words as LabContext["headingWords"] | null) ?? {},
     pastCorrections,

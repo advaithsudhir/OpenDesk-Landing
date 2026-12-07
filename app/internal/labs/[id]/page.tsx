@@ -1,0 +1,158 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { requireStaff } from "@/lib/internal/staff";
+import styles from "../../internal.module.css";
+import { StatusBadge, when } from "../../ui";
+import LabControls from "./LabControls";
+import MemberControls from "./MemberControls";
+
+type Member = {
+  user_id: string;
+  full_name: string | null;
+  role: string;
+  email: string | null;
+  invited_at: string | null;
+  accepted_at: string | null;
+  first_login_at: string | null;
+  last_sign_in_at: string | null;
+  deactivated_at: string | null;
+};
+type Detail = {
+  lab: {
+    id: string;
+    name: string;
+    city: string | null;
+    status: string;
+    plan: string | null;
+    case_limit: number | null;
+    trial_ends_at: string | null;
+    report_header: string | null;
+    report_email: string;
+    biopsy_pattern: string | null;
+    test_biopsy_numbers: string[];
+    created_at: string;
+    glossary_terms: number;
+    templates: number;
+  };
+  members: Member[];
+  checklist: Record<"invited" | "first_login" | "first_dictation" | "first_approved" | "first_email", string | null>;
+  support_access_until: string | null;
+};
+
+const STEPS: [keyof Detail["checklist"], string][] = [
+  ["invited", "Invited"],
+  ["first_login", "First login"],
+  ["first_dictation", "First dictation"],
+  ["first_approved", "First approved report"],
+  ["first_email", "First report emailed"],
+];
+
+// One lab: settings, onboarding checklist, members, support actions.
+// Counts, dates and settings only — never report text.
+export default async function InternalLabPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const { supabase } = await requireStaff(`/internal/labs/${id}`);
+  const { data, error } = await supabase.rpc("internal_lab_detail", { p_lab_id: id });
+  if (error || !data) notFound();
+  const d = data as Detail;
+  const l = d.lab;
+
+  return (
+    <>
+      <p className={styles.small}>
+        <Link href="/internal">← Labs</Link>
+      </p>
+      <h1 className={styles.h1}>
+        {l.name} <StatusBadge status={l.status} />
+      </h1>
+      <p className={styles.sub}>
+        {l.city ?? "No city"} · created {when(l.created_at)}
+      </p>
+
+      <div className={styles.grid2}>
+        <section className={styles.panel} aria-labelledby="checklist">
+          <h2 id="checklist" className={styles.h2} style={{ marginTop: 0 }}>
+            Onboarding
+          </h2>
+          <ol className={styles.check}>
+            {STEPS.map(([k, label]) => (
+              <li key={k}>
+                <span className={d.checklist[k] ? styles.done : styles.todo}>
+                  {d.checklist[k] ? "✓ " : "○ "}
+                  {label}
+                </span>
+                <span className={styles.small}>{when(d.checklist[k])}</span>
+              </li>
+            ))}
+          </ol>
+          <p className={styles.small}>“Emailed” means Resend accepted the email; delivery to the inbox isn&apos;t tracked yet.</p>
+        </section>
+
+        <section className={styles.panel} aria-labelledby="plan">
+          <h2 id="plan" className={styles.h2} style={{ marginTop: 0 }}>
+            Plan and status
+          </h2>
+          <LabControls labId={l.id} status={l.status} plan={l.plan ?? ""} caseLimit={l.case_limit === null ? "" : String(l.case_limit)} trialEndsAt={l.trial_ends_at ?? ""} />
+        </section>
+      </div>
+
+      <h2 className={styles.h2}>Members</h2>
+      <MemberControls labId={l.id} labName={l.name} members={d.members} />
+
+      <div className={styles.grid2} style={{ marginTop: 16 }}>
+        <section className={styles.panel} aria-labelledby="settings">
+          <h2 id="settings" className={styles.h2} style={{ marginTop: 0 }}>
+            Settings
+          </h2>
+          <table className={styles.table}>
+            <tbody>
+              <tr>
+                <th>Report email</th>
+                <td className={styles.wrap}>{l.report_email}</td>
+              </tr>
+              <tr>
+                <th>Report header</th>
+                <td className={styles.wrap}>{l.report_header ?? "(lab name)"}</td>
+              </tr>
+              <tr>
+                <th>Biopsy pattern</th>
+                <td>
+                  <code>{l.biopsy_pattern ?? "—"}</code>
+                </td>
+              </tr>
+              <tr>
+                <th>Test numbers</th>
+                <td className={styles.wrap}>{l.test_biopsy_numbers?.join(", ") || "—"}</td>
+              </tr>
+              <tr>
+                <th>Glossary / templates</th>
+                <td>
+                  {l.glossary_terms} words / {l.templates} templates
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section className={styles.panel} aria-labelledby="support">
+          <h2 id="support" className={styles.h2} style={{ marginTop: 0 }}>
+            Support access
+          </h2>
+          {d.support_access_until ? (
+            <>
+              <p style={{ marginTop: 0 }}>
+                The lab&apos;s admin allowed access until <strong>{when(d.support_access_until)}</strong>. Every case you open is logged and
+                visible to the lab&apos;s admin.
+              </p>
+              <Link href={`/internal/labs/${l.id}/cases`}>View the lab&apos;s cases</Link>
+            </>
+          ) : (
+            <p style={{ marginTop: 0 }} className={styles.small}>
+              Not granted. Report text is visible only when a lab admin allows support access for 24 hours (Settings → OpenDesk support access).
+            </p>
+          )}
+        </section>
+      </div>
+    </>
+  );
+}

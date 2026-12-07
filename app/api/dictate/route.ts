@@ -26,6 +26,7 @@ import {
 } from "@/lib/pipeline/server";
 import { transcribe } from "@/lib/pipeline/stt";
 import { getReportType } from "@/config/report-types";
+import { PAUSED_MESSAGE } from "@/lib/app/context";
 import type { Suggestion } from "@/lib/pipeline/suggestions";
 import { PipelineError, type Mode, type UsageRecord } from "@/lib/pipeline/types";
 
@@ -73,6 +74,7 @@ export async function POST(request: Request) {
 
     const { bytes, mimeType } = await readAudio(form);
     const lab = await loadLabContext(supabase, labId, reportType.id);
+    if (lab.paused) throw new HttpError(403, PAUSED_MESSAGE);
     const stt = await transcribe(bytes, mimeType, sttTerms(lab), reportType.sttContext);
     usage = [stt.usage];
 

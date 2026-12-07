@@ -17,6 +17,7 @@ import { detectSpecimen } from "../../config/knowledge/histopathology";
 import { getReportType } from "../../config/report-types";
 import { deidentify, diffEdits } from "../pipeline/labLearning";
 import { HttpError, roleIn } from "../pipeline/server";
+import { PAUSED_MESSAGE } from "../app/pausedMessage";
 import { buildReportEmail, reportSections, type ReportEmail } from "./email";
 
 export type OutgoingEmail = ReportEmail & { from: string; to: string };
@@ -89,7 +90,9 @@ export async function sendReport(opts: {
   }
   if (blocker) throw new HttpError(409, blocker as string);
 
-  const { data: lab } = await supabase.from("labs").select("name, report_email").eq("id", theCase.lab_id).single();
+  // "*": works before and after the internal-console migration (status, report_header).
+  const { data: lab } = await supabase.from("labs").select("*").eq("id", theCase.lab_id).single();
+  if (lab?.status === "paused") throw new HttpError(403, PAUSED_MESSAGE);
   const to = String(lab?.report_email ?? "").trim();
   if (!to) throw new HttpError(400, "The lab's report email isn't set. An admin can add it in Settings.");
 
@@ -99,7 +102,7 @@ export async function sendReport(opts: {
   const rt = getReportType(theCase.report_type);
   const texts = Object.fromEntries(sectionRows.map((s) => [s.section_key, s.text ?? ""]));
   const email = buildReportEmail({
-    labName: String(lab?.name ?? ""),
+    labName: String(lab?.report_header || lab?.name || ""),
     biopsyNo: theCase.biopsy_no,
     sections: reportSections(rt, texts),
     isTest: !!theCase.is_test,

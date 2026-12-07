@@ -11,7 +11,7 @@ export const metadata: Metadata = {
 /** Shown as the contact for data requests. */
 const CONTACT_EMAIL = "advaithsudhir@gmail.com";
 
-const UPDATED = "6 December 2026";
+const UPDATED = "7 December 2026";
 
 export default function PrivacyPage() {
   return (
@@ -47,7 +47,8 @@ export default function PrivacyPage() {
           </li>
           <li>
             <strong>Demo requests</strong> from this website: the name, lab, city, phone number, email and case volume you
-            enter. They are emailed to our team and used only to arrange the demo.
+            enter. They are emailed to our team and stored in our database, so we can contact your lab about the demo. We use them
+            for nothing else, and delete them on request.
           </li>
         </ul>
 

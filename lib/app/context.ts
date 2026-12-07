@@ -79,9 +79,7 @@ export const getAppContext = cache(async () => {
 
 export const canEditContent = (role: Role | null) => role === "doctor" || role === "admin";
 
-/** The message shown (and returned by the API) when a paused lab tries to dictate or send. */
-export const PAUSED_MESSAGE =
-  "This lab's OpenDesk account is paused. You can still view cases, but dictation and sending are turned off. Please contact OpenDesk.";
+export { PAUSED_MESSAGE } from "./pausedMessage";
 
 /** Whether the signed-in user still has the first-time welcome to see (false before migration 20261212). */
 export async function needsWelcome(): Promise<boolean> {

@@ -15,12 +15,14 @@ import { histopathology } from "@/config/report-types";
 import { formatWhen, SECTION_LABELS, SECTION_ORDER } from "@/lib/app/format";
 import HoldKeySetting from "./HoldKeySetting";
 import MembersSection, { type MemberRow } from "./MembersSection";
+import SupportAccessSection from "./SupportAccessSection";
 import styles from "../ui.module.css";
 
 
 export default function SettingsScreen({
   lab,
   members,
+  support,
   isAdmin,
   canEditGlossary,
   email,
@@ -35,6 +37,8 @@ export default function SettingsScreen({
     test_biopsy_numbers: string[];
   };
   members: MemberRow[];
+  /** Lab admins only: OpenDesk support access. */
+  support: { until: string | null; views: { viewed_at: string; action: string }[] } | null;
   isAdmin: boolean;
   canEditGlossary: boolean;
   /** Glossary words added automatically: lower-case word → date added. */
@@ -286,6 +290,8 @@ export default function SettingsScreen({
       <HoldKeySetting />
 
       <MembersSection members={members} isAdmin={isAdmin} />
+
+      {support && <SupportAccessSection until={support.until} views={support.views} />}
 
       {canEditGlossary && (
         <>

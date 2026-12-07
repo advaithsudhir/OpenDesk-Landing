@@ -36,6 +36,8 @@ export type LabContext = {
   examples: LabExample[];
   /** Edits this lab's doctors made to the AI's draft more than once (lab_edits). */
   editRules: EditRule[];
+  /** labs.status: a paused lab can't dictate or send (set by OpenDesk). */
+  paused?: boolean;
 };
 
 export type { ReportType };

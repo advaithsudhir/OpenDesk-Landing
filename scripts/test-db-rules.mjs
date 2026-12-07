@@ -26,6 +26,7 @@ await db.exec(`
     id uuid primary key,
     email text,
     raw_user_meta_data jsonb default '{}'::jsonb,
+    last_sign_in_at timestamptz,
     created_at timestamptz default now()
   );
   create function auth.uid() returns uuid language sql stable as
@@ -305,11 +306,155 @@ await test("a deactivated member sees nothing in the lab and can't reactivate th
   assert.equal((await db.query("select deactivated_at is not null as off from public.lab_members where user_id = $1", [invitee])).rows[0].off, true);
 });
 
+console.log("Internal console: who can reach it");
+const opStaff = "cccccccc-0000-0000-0000-0000000000a1";
+await db.exec(`
+  insert into auth.users (id, email) values ('${opStaff}', 'support@opendesk.test');
+  insert into public.platform_staff (user_id, role) values ('${opStaff}', 'support');
+  insert into public.demo_requests (name, lab_name, city, phone, email, cases_per_month) values ('Made-up Person', 'Made-up Lab', 'Kochi', '+91 90000 00000', 'p@example.test', '300–600');
+`);
+const STAFF = { aal: "aal2" };
+const INTERNAL_CALLS = [
+  "select * from public.internal_labs()",
+  "select * from public.internal_usage_this_month()",
+  `select public.internal_lab_detail('${id.labA}')`,
+  "select * from public.internal_demo_requests()",
+  "select public.internal_audit(10)",
+  `select public.internal_update_lab('${id.labB}', '{"plan":"Starter"}'::jsonb)`,
+  `select public.internal_create_lab('{"name":"Sneaky Lab","report_email":"x@y.test"}'::jsonb)`,
+  `select public.log_internal_action('sneaky')`,
+  `select * from public.support_lab_cases('${id.labA}')`,
+];
+await test("non-staff (doctors, lab admins, anyone) can't call any internal function", async () => {
+  for (const sql of INTERNAL_CALLS) {
+    assert.ok(await refused(id.docA, sql, [], STAFF), `doctor: ${sql}`);
+    assert.ok(await refused(id.docB, sql), `other lab: ${sql}`);
+  }
+});
+await test("non-staff can't read the internal tables directly", async () => {
+  for (const t of ["platform_staff", "demo_requests", "internal_audit_log", "support_access_log"]) {
+    assert.equal((await as(id.docA, `select * from public.${t}`, [], STAFF)).length, 0, t);
+  }
+  assert.ok(await refused(id.docA, `insert into public.platform_staff (user_id, role) values ($1, 'owner')`, [id.docA]));
+});
+await test("staff without two-step login in this session are refused too", async () => {
+  for (const sql of INTERNAL_CALLS) assert.ok(await refused(opStaff, sql, [], { aal: "aal1" }), sql);
+  assert.equal((await as(opStaff, "select public.my_platform_role() as r", [], { aal: "aal1" }))[0].r, "support", "only used to choose 404 vs the code prompt");
+});
+await test("staff with two-step login see counts, dates and usage — and no report text", async () => {
+  const labs = await as(opStaff, "select * from public.internal_labs()", [], STAFF);
+  assert.deepEqual(labs.map((l) => l.name).sort(), ["Lab A", "Lab B"]);
+  const keys = Object.keys(labs[0]).sort();
+  assert.deepEqual(keys, ["case_limit", "cases_this_month", "city", "created_at", "id", "last_activity", "members", "name", "plan", "status", "test_cases_this_month", "trial_ends_at"]);
+  const detail = (await as(opStaff, "select public.internal_lab_detail($1) as d", [id.labA], STAFF))[0].d;
+  assert.ok(detail.members.length >= 2 && detail.checklist && "first_email" in detail.checklist);
+  assert.doesNotMatch(JSON.stringify(detail), /Made-up text|Corrected text|Made-up diagnosis/, "no report text anywhere");
+});
+await test("staff can't read report text, history or examples directly (they're not lab members)", async () => {
+  for (const t of ["cases", "case_sections", "section_history", "unplaced_text", "lab_examples", "lab_edits", "email_log", "suggestion_feedback"]) {
+    assert.equal((await as(opStaff, `select * from public.${t}`, [], STAFF)).length, 0, t);
+  }
+});
+
+console.log("Support access: granted by a lab admin, 24 hours, every view logged");
+await test("without a grant, staff can't list or open a lab's cases", async () => {
+  assert.ok(await refused(opStaff, "select * from public.support_lab_cases($1)", [id.labA], STAFF));
+  assert.ok(await refused(opStaff, "select public.support_view_case($1)", [id.caseA], STAFF));
+});
+await test("only the lab's admin can grant it (not a doctor, not staff, not another lab)", async () => {
+  assert.ok(await refused(id.docA, "select public.grant_support_access($1)", [id.labA]));
+  assert.ok(await refused(opStaff, "select public.grant_support_access($1)", [id.labA], STAFF));
+  assert.ok(await refused(id.docB, "select public.grant_support_access($1)", [id.labA]));
+});
+await db.exec(`update public.lab_members set role = 'admin' where user_id = '${id.docA}'`);
+await test("with a grant, staff can open the lab's cases; each view is logged and the log can't be changed", async () => {
+  await as(id.docA, "select public.grant_support_access($1)", [id.labA]);
+  const list = await as(opStaff, "select * from public.support_lab_cases($1)", [id.labA], STAFF);
+  assert.ok(list.some((c) => c.id === id.caseA));
+  const view = (await as(opStaff, "select public.support_view_case($1) as v", [id.caseA], STAFF))[0].v;
+  assert.ok(view.sections.some((s) => s.text === "Corrected text."), "the report is visible now");
+  assert.ok(await refused(opStaff, "select public.support_view_case($1)", [id.caseB], STAFF), "only the lab that granted it");
+  const log = (await db.query("select action, case_id from public.support_access_log where staff_id = $1 order by viewed_at", [opStaff])).rows;
+  assert.deepEqual(log.map((r) => r.action), ["list_cases", "view_case"]);
+  assert.equal((await as(id.docA, "select * from public.support_access_log")).length, 2, "the lab admin can see who looked");
+  await assert.rejects(db.query("update public.support_access_log set action = 'x'"), /audit trail/);
+  await assert.rejects(db.query("delete from public.support_access_log"), /audit trail/);
+});
+await test("access ends after 24 hours", async () => {
+  await db.exec(`update public.support_access_grants set granted_at = now() - interval '24 hours 1 minute', expires_at = now() - interval '1 minute' where lab_id = '${id.labA}'`);
+  assert.ok(await refused(opStaff, "select public.support_view_case($1)", [id.caseA], STAFF));
+  assert.ok(await refused(opStaff, "select * from public.support_lab_cases($1)", [id.labA], STAFF));
+  const g = (await db.query("select expires_at - granted_at as span from public.support_access_grants order by granted_at desc limit 1")).rows[0];
+  assert.ok(g, "a grant row exists");
+});
+await test("a new grant lasts exactly 24 hours; the lab admin can end it early", async () => {
+  const until = (await as(id.docA, "select public.grant_support_access($1) as u", [id.labA]))[0].u;
+  const hours = (new Date(until) - Date.now()) / 3_600_000;
+  assert.ok(hours > 23.9 && hours <= 24.01, `${hours} hours`);
+  await as(id.docA, "select public.revoke_support_access($1)", [id.labA]);
+  assert.ok(await refused(opStaff, "select public.support_view_case($1)", [id.caseA], STAFF));
+});
+await db.exec(`update public.lab_members set role = 'doctor' where user_id = '${id.docA}'`);
+
+console.log("Internal console: actions");
+await test("new lab wizard: lab, settings and starter templates in one go, logged; the demo request becomes 'converted'", async () => {
+  const demo = (await db.query("select id from public.demo_requests limit 1")).rows[0].id;
+  const p = {
+    name: "Made-up Diagnostics", city: "Thrissur", report_header: "Made-up Diagnostics, Thrissur", report_email: "reports@made-up.test",
+    biopsy_pattern: "^MD\\d{3,4}/\\d{2}$", heading_words: { macroscopy: ["gross notes"] }, glossary: ["haemorrhage", "tumour"],
+    templates: [{ name: "Routine appendix", section_key: "macroscopy", trigger_phrases: ["routine appendix"], body: "Appendix measuring [length] cm." }],
+    test_biopsy_numbers: ["md 999/26"], status: "trial", plan: "Starter", case_limit: 600, trial_ends_at: "2027-01-31", demo_request_id: demo,
+  };
+  const labId = (await as(opStaff, "select public.internal_create_lab($1::jsonb) as id", [JSON.stringify(p)], STAFF))[0].id;
+  const lab = (await db.query("select name, city, status, plan, case_limit, test_biopsy_numbers, glossary, report_header from public.labs where id = $1", [labId])).rows[0];
+  assert.deepEqual(lab, { name: "Made-up Diagnostics", city: "Thrissur", status: "trial", plan: "Starter", case_limit: 600, test_biopsy_numbers: ["MD999/26"], glossary: ["haemorrhage", "tumour"], report_header: "Made-up Diagnostics, Thrissur" });
+  assert.equal((await db.query("select count(*)::int as n from public.section_templates where lab_id = $1", [labId])).rows[0].n, 1);
+  assert.equal((await db.query("select status from public.demo_requests where id = $1", [demo])).rows[0].status, "converted");
+  assert.equal((await db.query("select count(*)::int as n from public.internal_audit_log where action = 'create_lab' and lab_id = $1 and staff_id = $2", [labId, opStaff])).rows[0].n, 1);
+  assert.ok(await refused(opStaff, "select public.internal_create_lab($1::jsonb)", [JSON.stringify({ ...p, demo_request_id: null })], STAFF), "same name twice");
+});
+await test("pausing a lab: members can still view, but can't start cases, dictate or send; reactivating restores it", async () => {
+  await as(opStaff, `select public.internal_update_lab($1, '{"status":"paused"}'::jsonb)`, [id.labB], STAFF);
+  assert.ok((await as(id.docB, "select id from public.case_sections")).length > 0, "still sees the report");
+  await assert.rejects(db.query(`insert into public.cases (lab_id, biopsy_no) values ('${id.labB}', 'B555/26')`), /paused/);
+  await assert.rejects(
+    db.query(`insert into public.section_history (section_id, source, text_after) select id, 'dictation', 'x' from public.case_sections where case_id = '${id.caseB}' limit 1`),
+    /paused/
+  );
+  await assert.rejects(db.query(`insert into public.email_log (case_id, sent_to, body_snapshot) values ('${id.caseB}', 'x@y.test', 'x')`), /paused/);
+  await db.query(`insert into public.section_history (section_id, source, text_after) select id, 'manual_edit', 'typed' from public.case_sections where case_id = '${id.caseB}' limit 1`);
+  await as(opStaff, `select public.internal_update_lab($1, '{"status":"active"}'::jsonb)`, [id.labB], STAFF);
+  await db.query(`insert into public.cases (lab_id, biopsy_no) values ('${id.labB}', 'B556/26')`);
+  const actions = (await db.query("select action from public.internal_audit_log where lab_id = $1 order by created_at", [id.labB])).rows.map((r) => r.action);
+  assert.ok(actions.includes("pause_lab") && actions.includes("reactivate_lab"), actions.join(","));
+});
+await test("a lab admin can't change their own plan, status or report header", async () => {
+  await db.exec(`update public.lab_members set role = 'admin' where user_id = '${id.docB}'`);
+  try {
+    assert.ok(await refused(id.docB, `update public.labs set status = 'active', plan = 'Pro', case_limit = 99999 where id = $1`, [id.labB]));
+    assert.ok(await refused(id.docB, `update public.labs set report_header = 'x' where id = $1`, [id.labB]));
+  } finally {
+    await db.exec(`update public.lab_members set role = 'doctor' where user_id = '${id.docB}'`);
+  }
+});
+await test("deactivating a member (logged); demo request status; the internal log can't be changed", async () => {
+  await as(opStaff, "select public.internal_set_member_active($1, $2, false)", [id.labB, id.docB], STAFF);
+  assert.equal((await as(id.docB, "select id from public.cases")).length, 0, "deactivated: sees nothing");
+  await as(opStaff, "select public.internal_set_member_active($1, $2, true)", [id.labB, id.docB], STAFF);
+  assert.ok((await as(id.docB, "select id from public.cases")).length > 0, "reactivated");
+  const demo = (await db.query("select id from public.demo_requests limit 1")).rows[0].id;
+  await as(opStaff, "select public.internal_set_demo_status($1, 'contacted')", [demo], STAFF);
+  const acts = (await db.query("select action from public.internal_audit_log where staff_id = $1", [opStaff])).rows.map((r) => r.action);
+  for (const a of ["deactivate_member", "reactivate_member", "demo_request_status"]) assert.ok(acts.includes(a), a);
+  await assert.rejects(db.query("update public.internal_audit_log set action = 'x'"), /audit trail/);
+  await assert.rejects(db.query("delete from public.internal_audit_log"), /audit trail/);
+});
+
 console.log("The read-only check query");
 await test("supabase/checks/lab_examples_real_only.sql runs and finds only real cases", async () => {
   const sql = readFileSync(fileURLToPath(new URL("../supabase/checks/lab_examples_real_only.sql", import.meta.url)), "utf8");
   const [summary, list] = await db.exec(sql);
-  assert.deepEqual(summary.rows.map((r) => [r.lab, r.verdict]), [["Lab A", "ONLY REAL CASES"], ["Lab B", "ONLY REAL CASES"]]);
+  assert.deepEqual(summary.rows.filter((r) => r.lab === "Lab A" || r.lab === "Lab B").map((r) => [r.lab, r.verdict]), [["Lab A", "ONLY REAL CASES"], ["Lab B", "ONLY REAL CASES"]]);
   assert.ok(list.rows.length >= 3 && list.rows.every((r) => !r.is_test && !r.lab_mismatch));
   // A test case's example (made directly, as the database owner) is reported.
   await db.exec(`insert into public.lab_examples (lab_id, case_id, sections) values ('${id.labA}', '${id.testA}', '{}')`);

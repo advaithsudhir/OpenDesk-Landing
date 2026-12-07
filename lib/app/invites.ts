@@ -13,8 +13,8 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-export type InviteRole = "doctor" | "admin" | "staff";
-export const INVITE_ROLES: InviteRole[] = ["doctor", "admin", "staff"];
+import { INVITE_ROLES, isEmail, normaliseEmail, type InviteRole } from "./inviteRules";
+export { INVITE_ROLES, isEmail, normaliseEmail, type InviteRole };
 
 export type InviteMail = { to: string; subject: string; html: string; text: string };
 export type InviteMailer = (mail: InviteMail) => Promise<{ ok: true } | { ok: false; error: string }>;
@@ -23,8 +23,6 @@ export type InviteResult =
   | { ok: true; email: string; userId: string; existingAccount: boolean }
   | { ok: false; email: string; error: string };
 
-export const normaliseEmail = (e: string) => e.trim().toLowerCase();
-export const isEmail = (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 

@@ -22,6 +22,10 @@ import { levelFromRms, NoSoundWatch } from "../lib/app/micLevel.ts";
 import { buildReportEmail, reportSections, reportSectionsHtml, reportSectionsText, reportSubject } from "../lib/report/email.ts";
 import { sendIdempotencyKey, sendReport } from "../lib/report/send.ts";
 import { checkDemoRequest, demoRequestEmail, DEMO_REQUEST_TO, RateLimiter } from "../lib/site/demoRequest.ts";
+import { suggestBiopsyPattern, testPattern } from "../lib/internal/patterns.ts";
+import { checkWizard } from "../lib/internal/wizard.ts";
+import { costPerCase, costsByLab, SPEECH_PRICES_PER_HOUR, USD_INR } from "../lib/internal/costs.ts";
+import { STARTER_GLOSSARY, STARTER_TEMPLATES } from "../config/starter/histopathology.ts";
 import { inviteEmail, inviteToLab } from "../lib/app/invites.ts";
 import { applySuggestion, rebase, recheck, StaleSuggestionError } from "../lib/pipeline/suggestions.ts";
 
@@ -950,6 +954,80 @@ test("the invite email escapes the lab name", () => {
   assert.match(m.html, /&lt;b&gt;Lab&lt;\/b&gt;/);
   assert.doesNotMatch(m.html, /<b>Lab<\/b>/);
   assert.match(m.text, /as an admin/);
+});
+
+/* ------------------------------------------------------------------ */
+console.log("Internal console: new lab wizard");
+test("biopsy pattern from 3 samples: fixed letters kept, digit counts as ranges, separators kept", () => {
+  assert.deepEqual(suggestBiopsyPattern(["B997/26", "B1003/26", "b 12/27"]), { pattern: "^B\\d{2,4}/\\d{2}$" });
+  assert.deepEqual(suggestBiopsyPattern(["HP-2026-0012", "HP-2026-1450"]), { pattern: "^HP-\\d{4}-\\d{4}$" });
+  assert.deepEqual(suggestBiopsyPattern(["AB12/26", "C7/26"]), { pattern: "^[A-Z]{1,2}\\d{1,2}/\\d{2}$" });
+  assert.match(suggestBiopsyPattern(["B997/26", "997-B"]).error, /don't share one shape/);
+  assert.match(suggestBiopsyPattern(["B997/26"]).error, /at least two/);
+});
+test("the suggested pattern matches its own samples and not other shapes; bad patterns are caught", () => {
+  const { pattern } = suggestBiopsyPattern(["B997/26", "B1003/26", "B12/27"]);
+  assert.deepEqual(testPattern(pattern, ["B997/26", "b 1003 / 26", "B12345/26", "C997/26"]).matches.map((m) => m.ok), [true, true, false, false]);
+  assert.equal(testPattern("^B(\\d+$", []).valid, false);
+});
+const wizard = (over = {}) => ({
+  name: " Made-up Diagnostics ", city: "Thrissur", report_header: "", report_email: " Reports@Made-up.test ", biopsy_pattern: "^B\\d{3}/\\d{2}$",
+  heading_words: { macroscopy: "Gross Notes, gross notes,  ", bogus: "x" }, glossary: ["tumour", " ", "tumour", "oedema"],
+  templates: [{ name: "Routine appendix", section_key: "macroscopy", trigger_phrases: [" routine appendix ", ""], body: "Appendix [length] cm." }],
+  test_biopsy_numbers: "b 998/26, B999/26\nB999/26", status: "trial", plan: "Starter", case_limit: "600", trial_ends_at: "2027-01-31",
+  invites: [{ email: "Head@Made-up.test", role: "admin" }, { email: "", role: "doctor" }], demo_request_id: null, ...over,
+});
+test("wizard: tidied payload (trimmed, lower-cased email, unique words and numbers, no unknown sections)", () => {
+  const r = checkWizard(wizard());
+  assert.equal(r.ok, true);
+  assert.equal(r.payload.name, "Made-up Diagnostics");
+  assert.equal(r.payload.report_email, "reports@made-up.test");
+  assert.deepEqual(r.payload.heading_words, { macroscopy: ["gross notes"] });
+  assert.deepEqual(r.payload.glossary, ["tumour", "oedema"]);
+  assert.deepEqual(r.payload.test_biopsy_numbers, ["B998/26", "B999/26"]);
+  assert.deepEqual(r.payload.templates[0].trigger_phrases, ["routine appendix"]);
+  assert.equal(r.payload.case_limit, 600);
+  assert.deepEqual(r.invites, [{ email: "head@made-up.test", role: "admin" }]);
+});
+test("wizard: refuses missing name/email, a bad pattern, a trial with no end date, duplicate invites, and no admin", () => {
+  const e = checkWizard(wizard({ name: "", report_email: "nope", biopsy_pattern: "^B(", trial_ends_at: "", invites: [{ email: "a@b.test", role: "doctor" }, { email: "A@b.test", role: "staff" }] })).errors;
+  for (const k of ["name", "report_email", "biopsy_pattern", "trial_ends_at", "invite_1", "invites"]) assert.ok(e[k], k);
+  assert.ok(checkWizard(wizard({ templates: [{ name: "", section_key: "macroscopy", trigger_phrases: [], body: "x" }] })).errors.templates);
+  assert.ok(checkWizard(wizard({ case_limit: "lots" })).errors.case_limit);
+});
+test("the starter glossary is the same as histo-ai-prompts.md's", () => {
+  const md = readFileSync(fileURLToPath(new URL("../histo-ai-prompts.md", import.meta.url)), "utf8");
+  const block = md.slice(md.search(/^#+ .*Starter glossary.*$/im)).match(/```[^\n]*\n([\s\S]*?)```/)[1];
+  assert.deepEqual(STARTER_GLOSSARY, [...new Set(block.split(/\r?\n/).map((t) => t.trim()).filter(Boolean))]);
+  assert.ok(STARTER_TEMPLATES.every((t) => histopathology.sections.some((s) => s.key === t.section_key)));
+});
+
+console.log("Internal console: costs");
+test("cost per lab: Claude at list price, speech per hour, per case; unknown models flagged", () => {
+  const rows = [
+    { lab_id: "a", step: "cleaner", model: "claude-sonnet-5-5", calls: 2, input_tokens: 1_000_000, output_tokens: 100_000, cache_read_tokens: 0, cache_write_tokens: 0, audio_seconds: 0 },
+    { lab_id: "a", step: "transcription", model: "assemblyai:assemblyai-stt-3-7:medical-v1", calls: 1, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, audio_seconds: 3600 },
+    { lab_id: "b", step: "checker", model: "some-other-model", calls: 1, input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_write_tokens: 0, audio_seconds: 0 },
+  ];
+  const c = costsByLab(rows);
+  assert.equal(c.get("a").aiInr.toFixed(2), (3 * USD_INR).toFixed(2), "$2 input + $1 output");
+  assert.equal(c.get("a").speechInr.toFixed(2), (SPEECH_PRICES_PER_HOUR.assemblyai * USD_INR).toFixed(2));
+  assert.equal(c.get("a").unpriced, false);
+  assert.equal(c.get("b").unpriced, true);
+  assert.equal(costPerCase(100, 0), null);
+  assert.equal(costPerCase(100, 4), 25);
+});
+
+console.log("Paused labs and the report header");
+await testAsync("a paused lab can't send; nothing is emailed", async () => {
+  const m = fakeMailer();
+  await assert.rejects(send(sendState({ lab: { name: "DAD Lab", report_email: "reports@lab.example", status: "paused" } }), m.mailer), /paused/);
+  assert.equal(m.sent.length, 0);
+});
+await testAsync("the emailed report uses the lab's report header when set", async () => {
+  const m = fakeMailer();
+  await send(sendState({ lab: { name: "DAD Lab", report_email: "reports@lab.example", report_header: "DAD Diagnostics, Department of Pathology" } }), m.mailer);
+  assert.match(m.sent[0].email.text, /^DAD Diagnostics, Department of Pathology\n/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -33,9 +33,29 @@ export default async function SettingsPage() {
     }
   }
 
+  // Support access (admins): the current grant and recent views (after migration 20261213).
+  let supportUntil: string | null = null;
+  let supportViews: { viewed_at: string; action: string }[] = [];
+  if (role === "admin") {
+    const [grants, views] = await Promise.all([
+      supabase
+        .from("support_access_grants")
+        .select("expires_at")
+        .eq("lab_id", lab.id)
+        .is("revoked_at", null)
+        .gt("expires_at", new Date().toISOString())
+        .order("expires_at", { ascending: false })
+        .limit(1),
+      supabase.from("support_access_log").select("viewed_at, action").eq("lab_id", lab.id).order("viewed_at", { ascending: false }).limit(10),
+    ]);
+    supportUntil = (grants.data?.[0]?.expires_at as string | undefined) ?? null;
+    supportViews = (views.data ?? []) as typeof supportViews;
+  }
+
   return (
     <>
       <SettingsScreen
+        support={role === "admin" ? { until: supportUntil, views: supportViews } : null}
         lab={{
           name: lab.name,
           report_email: lab.report_email,

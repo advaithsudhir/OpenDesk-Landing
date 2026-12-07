@@ -7,11 +7,13 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { getReportType } from "@/config/report-types";
+import { PAUSED_MESSAGE } from "@/lib/app/context";
 import { signDraft } from "@/lib/pipeline/draft";
 import { runPipeline } from "@/lib/pipeline/pipeline";
 import { publicSection } from "@/lib/pipeline/save";
 import {
   errorResponse,
+  HttpError,
   loadLabContext,
   matchesPattern,
   readAudio,
@@ -37,6 +39,7 @@ export async function POST(request: Request) {
     const reportType = getReportType(typeof form.get("report_type") === "string" ? (form.get("report_type") as string) : null);
     const { bytes, mimeType } = await readAudio(form);
     const lab = await loadLabContext(supabase, labId, reportType.id);
+    if (lab.paused) throw new HttpError(403, PAUSED_MESSAGE);
 
     const stt = await transcribe(bytes, mimeType, sttTerms(lab), reportType.sttContext);
     usage = [stt.usage];
