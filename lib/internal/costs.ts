@@ -1,7 +1,7 @@
 // Estimated cost of a lab's AI and speech-to-text use (internal console).
 // Claude prices are per million tokens (USD), the same table the pipeline
-// test uses. Speech-to-text prices are ESTIMATES per hour of audio: check
-// them against your AssemblyAI and Deepgram invoices and change them here.
+// test uses. Speech-to-text prices are per hour of audio (Deepgram is still
+// an estimate): change them here if your invoices differ.
 
 export const USD_INR = Number(process.env.USD_INR) || 88;
 
@@ -11,9 +11,11 @@ export const CLAUDE_PRICES: Record<string, { input: number; output: number; cach
   "claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
 };
 
-/** USD per hour of audio (estimates; see above). */
+/** USD per hour of audio. */
 export const SPEECH_PRICES_PER_HOUR: Record<string, number> = {
-  assemblyai: 0.27,
+  // Base model + Medical Mode + keyterms/prompting (set 7 Dec 2026).
+  assemblyai: 0.4,
+  // Estimate for nova-3-medical (the backup); check against your Deepgram invoice.
   deepgram: 0.46,
 };
 
