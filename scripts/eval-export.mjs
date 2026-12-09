@@ -18,9 +18,11 @@ import { createInterface } from "node:readline";
 import { createClient } from "@supabase/supabase-js";
 import { deidentifyDeep, leftoverIdentifiers } from "../lib/eval/deidentify.ts";
 
-const labQuery = (process.argv[2] ?? "").trim();
+const labQuery = (process.argv.slice(2).find((a) => !a.startsWith("--")) ?? "").trim();
+// Also export real cases that were dictated but not yet approved (marked as not approved).
+const includeUnapproved = process.argv.includes("--include-unapproved");
 if (!labQuery) {
-  console.error('Usage: npm run eval:export -- "<lab name>"');
+  console.error('Usage: npm run eval:export -- "<lab name>" [--include-unapproved]');
   process.exit(1);
 }
 
@@ -68,9 +70,13 @@ if (labsError) {
   process.exit(1);
 }
 const q = labQuery.toLowerCase();
-const lab = labs.find((l) => l.name.toLowerCase() === q) ?? labs.find((l) => l.name.toLowerCase().includes(q));
+console.log(`
+Labs you can see: ${labs.map((l) => `${l.name} (${l.members} member${l.members === 1 ? "" : "s"}, ${l.cases_this_month} real case${l.cases_this_month === 1 ? "" : "s"} this month)`).join("; ")}`);
+const exact = labs.filter((l) => l.name.toLowerCase() === q);
+const partial = labs.filter((l) => l.name.toLowerCase().includes(q));
+const lab = exact[0] ?? (partial.length === 1 ? partial[0] : null);
 if (!lab) {
-  console.error(`No lab matches "${labQuery}". Labs: ${labs.map((l) => l.name).join(", ")}`);
+  console.error(partial.length > 1 ? `More than one lab matches "${labQuery}": type the full name.` : `No lab matches "${labQuery}".`);
   process.exit(1);
 }
 console.log(`\nLab: ${lab.name}`);
@@ -84,13 +90,29 @@ const candidates = list.filter((c) => !c.is_test);
 console.log(`Real cases: ${candidates.length} (test cases skipped: ${list.length - candidates.length})`);
 
 const raw = [];
+const tally = { approved: 0, dictatedNotApproved: 0, neverDictated: 0 };
 for (const c of candidates) {
   const { data, error } = await supabase.rpc("support_case_history", { p_case_id: c.id });
   if (error) {
     console.error(`A case couldn't be read (${error.code}); is migration 20261214000000 run?`);
     process.exit(1);
   }
-  if (data.case.approved_at) raw.push(data);
+  const dictated = data.sections.some((s) => s.history.some((h) => h.source === "dictation"));
+  if (data.case.approved_at) {
+    tally.approved++;
+    raw.push(data);
+  } else if (dictated) {
+    tally.dictatedNotApproved++;
+    if (includeUnapproved) raw.push(data);
+  } else tally.neverDictated++;
+}
+console.log(`  approved (Approve and email): ${tally.approved}; dictated but not approved yet: ${tally.dictatedNotApproved}; never dictated: ${tally.neverDictated}`);
+if (!tally.approved) {
+  console.log(
+    includeUnapproved
+      ? "  No approved cases: exporting the dictated ones (marked as not approved; the doctor may still change them)."
+      : "  No approved cases, so nothing to compare with the doctor's final text. To use the dictated cases anyway, add --include-unapproved."
+  );
 }
 const { data: feedback } = await supabase.rpc("support_lab_feedback", { p_lab_id: lab.id });
 await supabase.auth.signOut();
@@ -99,7 +121,7 @@ await supabase.auth.signOut();
 const biopsyNumbers = raw.map((r) => r.case.biopsy_no);
 const cases = raw.map((r, i) => ({
   id: `case-${String(i + 1).padStart(2, "0")}`,
-  approved: true,
+  approved: !!r.case.approved_at,
   sections: r.sections.map((s) => ({
     section_key: s.section_key,
     text: s.text,
@@ -134,7 +156,7 @@ const json = JSON.stringify(out, null, 2);
 writeFileSync(new URL("export.json", dir), json);
 
 const leftovers = leftoverIdentifiers(json, biopsyNumbers);
-console.log(`Approved cases exported: ${cases.length}; suggestion outcomes: ${out.feedback.length}`);
+console.log(`Cases exported: ${cases.length} (approved: ${cases.filter((c) => c.approved).length}); suggestion outcomes: ${out.feedback.length}`);
 console.log(`Written to private-eval/ (git ignores it).`);
 // Counted, never printed: if any are left, fix the patterns and export again.
 console.log(leftovers.length ? `WARNING: ${leftovers.length} possible identifier(s) left. Don't share the export; tell OpenDesk so the patterns can be fixed.` : "No obvious identifiers left.");

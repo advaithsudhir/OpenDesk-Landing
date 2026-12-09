@@ -309,8 +309,9 @@ export function suggestionStats(c: ExportCase) {
 
 export const STYLE: Category[] = ["punctuation/format", "template wording", "doctor added", "wording/style"];
 
-export function analyseLab(x: LabExport) {
-  const cases = x.cases.filter((c) => c.approved);
+/** `includeUnapproved`: also count dictated cases that aren't approved yet (their "final" text may still change). */
+export function analyseLab(x: LabExport, { includeUnapproved = false } = {}) {
+  const cases = x.cases.filter((c) => c.approved || includeUnapproved);
   const results = cases.map(analyseCase);
   const sections = results.flatMap((r) => r.sections);
   const edits = results.flatMap((r) => r.edits);
@@ -359,6 +360,7 @@ export function analyseLab(x: LabExport) {
 
   return {
     cases: cases.length,
+    approvedCases: cases.filter((c) => c.approved).length,
     sectionsDictated: dictated.length,
     sectionsTyped: sections.length - dictated.length,
     unchanged,

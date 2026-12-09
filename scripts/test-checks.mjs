@@ -1170,5 +1170,12 @@ test("unsaved-changes guard: only links that leave the page ask", () => {
   assert.equal(DISCARD_QUESTION, "Discard unsaved changes?");
 });
 
+test("unapproved cases are left out unless asked for, and counted separately", () => {
+  const x = { lab: "Made-up Lab", feedback: [], cases: [madeUp, { ...madeUp, id: "case-09", approved: false }] };
+  assert.equal(analyseLab(x).cases, 1);
+  const all = analyseLab(x, { includeUnapproved: true });
+  assert.deepEqual([all.cases, all.approvedCases], [2, 1]);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;

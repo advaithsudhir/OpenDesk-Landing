@@ -8,17 +8,27 @@
 // and lab style vs real errors. Both files stay in private-eval/ (git
 // ignores it). No network, no database.
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { analyseLab, STYLE } from "../lib/eval/analyze.ts";
 
-const labQuery = (process.argv[2] ?? "").trim();
+const labQuery = (process.argv.slice(2).find((a) => !a.startsWith("--")) ?? "").trim();
+const includeUnapproved = process.argv.includes("--include-unapproved");
 if (!labQuery) {
   console.error('Usage: npm run eval:analyze -- "<lab name>"');
   process.exit(1);
 }
-const dir = new URL(`../private-eval/${labQuery.toLowerCase().replace(/[^a-z0-9]+/g, "-")}/`, import.meta.url);
+const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+const root = new URL("../private-eval/", import.meta.url);
+const folders = existsSync(root) ? readdirSync(root) : [];
+const wanted = slug(labQuery);
+const folder = folders.find((f) => f === wanted) ?? folders.find((f) => f.replace(/-/g, "").includes(wanted.replace(/-/g, "")));
+if (!folder) {
+  console.error(`No export for "${labQuery}" in private-eval/ (found: ${folders.join(", ") || "none"}). Run npm run eval:export first.`);
+  process.exit(1);
+}
+const dir = new URL(`${folder}/`, root);
 const x = JSON.parse(readFileSync(new URL("export.json", dir), "utf8"));
-const r = analyseLab(x);
+const r = analyseLab(x, { includeUnapproved });
 
 const pct = (n, d) => (d ? `${Math.round((100 * n) / d)}%` : "—");
 const clip = (s, n = 70) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -36,7 +46,7 @@ const lines = [];
 lines.push(`# Quality review: ${x.lab}`, "");
 lines.push("De-identified, private. Generated from private-eval/ (never committed).", "");
 lines.push("## At a glance", "");
-lines.push(`- Approved cases reviewed: **${r.cases}**`);
+lines.push(`- Cases reviewed: **${r.cases}** (approved: ${r.approvedCases}${r.cases > r.approvedCases ? "; the others are dictated but NOT approved yet, so their text may still change" : ""})`);
 lines.push(`- Sections dictated: ${r.sectionsDictated} (typed by hand: ${r.sectionsTyped})`);
 lines.push(`- **Approved unchanged: ${r.unchanged} of ${r.sectionsDictated} (${pct(r.unchanged, r.sectionsDictated)})**; punctuation/format only: ${r.formatOnly}`);
 lines.push(`- **Words changed per case: ${r.wordsPerCase.toFixed(1)}** on average (words deleted + added by the doctor after the AI)`);
