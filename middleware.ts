@@ -36,7 +36,8 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(url);
   };
   if (!user && (path.startsWith("/app") || path.startsWith("/account"))) {
-    return go("/login", `?next=${encodeURIComponent(path)}`);
+    // Keep the whole address (e.g. the Cases list filter), so signing in returns to it.
+    return go("/login", `?next=${encodeURIComponent(path + request.nextUrl.search)}`);
   }
   // (/internal: logged-out visitors get the page's 404, never a login prompt.)
 
@@ -45,7 +46,7 @@ export async function middleware(request: NextRequest) {
   if (user && (path.startsWith("/app") || path.startsWith("/account") || path.startsWith("/internal"))) {
     const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
     if (aal?.nextLevel === "aal2" && aal.currentLevel !== "aal2") {
-      return go("/login/verify", `?next=${encodeURIComponent(path)}`);
+      return go("/login/verify", `?next=${encodeURIComponent(path + request.nextUrl.search)}`);
     }
   }
 
