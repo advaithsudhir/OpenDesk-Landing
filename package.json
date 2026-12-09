@@ -17,7 +17,10 @@
     "test:db-rules": "tsx scripts/test-db-rules.mjs",
     "test:mic": "node scripts/test-mic-level.mjs",
     "test:copy": "node scripts/test-copy.mjs",
-    "test:upgrade": "tsx scripts/test-upgrade.mjs"
+    "test:upgrade": "tsx scripts/test-upgrade.mjs",
+    "eval:export": "tsx --env-file=.env.local scripts/eval-export.mjs",
+    "eval:analyze": "tsx scripts/eval-analyze.mjs",
+    "eval:delete": "node -e \"require('fs').rmSync('private-eval', { recursive: true, force: true }); console.log('private-eval/ deleted')\""
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.15.0",

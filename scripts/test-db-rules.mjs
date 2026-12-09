@@ -450,6 +450,35 @@ await test("deactivating a member (logged); demo request status; the internal lo
   await assert.rejects(db.query("delete from public.internal_audit_log"), /audit trail/);
 });
 
+console.log("Quality review: a case's history through support access");
+await test("non-staff, and staff without two-step login or without a grant, can't read a case's history or the lab's suggestion outcomes", async () => {
+  for (const sql of [`select public.support_case_history('${id.caseA}')`, `select * from public.support_lab_feedback('${id.labA}')`]) {
+    assert.ok(await refused(id.docA, sql, [], STAFF), `doctor: ${sql}`);
+    assert.ok(await refused(opStaff, sql, [], { aal: "aal1" }), `staff aal1: ${sql}`);
+    assert.ok(await refused(opStaff, sql, [], STAFF), `staff, no grant: ${sql}`);
+  }
+});
+await test("with the lab admin's grant: history per section (drafts, heard, versions), logged; another lab stays closed", async () => {
+  await db.exec(`update public.lab_members set role = 'admin' where user_id = '${id.docA}'`);
+  try {
+    await as(id.docA, "select public.grant_support_access($1)", [id.labA]);
+    const before = (await db.query("select count(*)::int as n from public.support_access_log where action in ('view_case_history', 'view_feedback')")).rows[0].n;
+    const h = (await as(opStaff, "select public.support_case_history($1) as h", [id.caseA], STAFF))[0].h;
+    assert.equal(h.case.id, id.caseA);
+    const diag = h.sections.find((s) => s.section_key === "diagnosis");
+    assert.ok(diag.history.length >= 1 && diag.history.some((v) => v.source === "dictation"), "versions with their source");
+    assert.ok("raw_transcript" in diag && "suggestions" in diag && "check_issues" in diag);
+    await as(opStaff, "select * from public.support_lab_feedback($1)", [id.labA], STAFF);
+    const after = (await db.query("select count(*)::int as n from public.support_access_log where action in ('view_case_history', 'view_feedback')")).rows[0].n;
+    assert.equal(after - before, 2, "both reads logged");
+    assert.ok(await refused(opStaff, "select public.support_case_history($1)", [id.caseB], STAFF), "Lab B didn't grant access");
+    await as(id.docA, "select public.revoke_support_access($1)", [id.labA]);
+    assert.ok(await refused(opStaff, "select public.support_case_history($1)", [id.caseA], STAFF), "ends when revoked");
+  } finally {
+    await db.exec(`update public.lab_members set role = 'doctor' where user_id = '${id.docA}'`);
+  }
+});
+
 console.log("The read-only check query");
 await test("supabase/checks/lab_examples_real_only.sql runs and finds only real cases", async () => {
   const sql = readFileSync(fileURLToPath(new URL("../supabase/checks/lab_examples_real_only.sql", import.meta.url)), "utf8");

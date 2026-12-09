@@ -22,6 +22,8 @@ import { levelFromRms, NoSoundWatch } from "../lib/app/micLevel.ts";
 import { buildReportEmail, reportSections, reportSectionsHtml, reportSectionsText, reportSubject } from "../lib/report/email.ts";
 import { sendIdempotencyKey, sendReport } from "../lib/report/send.ts";
 import { checkDemoRequest, demoRequestEmail, DEMO_REQUEST_TO, RateLimiter } from "../lib/site/demoRequest.ts";
+import { deidentifyDeep, deidentifyText, leftoverIdentifiers } from "../lib/eval/deidentify.ts";
+import { analyseCase, analyseLab } from "../lib/eval/analyze.ts";
 import { suggestBiopsyPattern, testPattern } from "../lib/internal/patterns.ts";
 import { checkWizard } from "../lib/internal/wizard.ts";
 import { costPerCase, costsByLab, SPEECH_PRICES_PER_HOUR, USD_INR } from "../lib/internal/costs.ts";
@@ -1036,6 +1038,118 @@ await testAsync("the emailed report uses the lab's report header when set", asyn
   const m = fakeMailer();
   await send(sendState({ lab: { name: "DAD Lab", report_email: "reports@lab.example", report_header: "DAD Diagnostics, Department of Pathology" } }), m.mailer);
   assert.match(m.sent[0].email.text, /^DAD Diagnostics, Department of Pathology\n/);
+});
+
+/* ------------------------------------------------------------------ */
+console.log("Quality review: de-identification (made-up text)");
+test("removes biopsy numbers (typed and spoken), ages, dates, names, phones, emails and IDs", () => {
+  const t = deidentifyText(
+    "Biopsy number B 997 / 26. Mrs Lakshmi Devi, 45 years old female, 45/F, aged 45. Seen on 12/03/2026 and 12th March 2026. " +
+      "UHID 2026-55512, call +91 98765 43210 or a.b@example.test. b nine nine seven slash twenty six. Patient name is ravi kumar, came in.",
+    ["B997/26"]
+  );
+  for (const bad of ["997", "Lakshmi", "Devi", "45", "12/03/2026", "March 2026", "55512", "98765", "a.b@example", "ravi", "kumar", "nine nine seven"]) {
+    assert.ok(!t.includes(bad), `still contains ${bad}: ${t}`);
+  }
+  for (const tag of ["[BIOPSY]", "[NAME]", "[AGE]", "[DATE]", "[ID]", "[PHONE]", "[EMAIL]"]) assert.ok(t.includes(tag), tag);
+});
+test("keeps what isn't identifying: measurements, durations, counts", () => {
+  const keep = "Received 1.2 × 0.8 × 0.6 cm nodule, 2/3 cores, swelling for 2 years, 10-12 lymph nodes, weighing 45 g.";
+  assert.equal(deidentifyText(keep, ["B997/26"]), keep);
+});
+test("de-identifies every string in an export the same way; leftovers are found", () => {
+  const out = deidentifyDeep({ a: "B997/26 draft", b: ["Dr Anand Rao said", { c: "B 997/26" }], n: 3 }, ["B997/26"]);
+  assert.deepEqual(out, { a: "[BIOPSY] draft", b: ["[NAME] said", { c: "[BIOPSY]" }], n: 3 });
+  assert.deepEqual(leftoverIdentifiers("Seen by Dr Mehta, ref 99821, B997/26", ["B997/26"]).length, 3);
+});
+
+console.log("Quality review: classifying edits (made-up cases)");
+const sec = (section_key, heard, draft, final, extra = {}) => ({
+  section_key,
+  text: final,
+  raw_transcript: heard,
+  check_issues: [],
+  suggestions: [],
+  history: [{ seq: 1, source: "dictation", raw_transcript: heard, text_before: "", text_after: draft, suggestions_before: [], undone: false }],
+  ...extra,
+});
+const madeUp = {
+  id: "case-01",
+  approved: true,
+  unplaced: [{ text: "small cystic space", resolution: "moved", moved_to: "macroscopy", likely_section: "macroscopy" }],
+  sections: [
+    sec("clinical_details", "pain left toe two months", "Pain left toe, 2 months.", "Pain left toe, 2 months."),
+    sec("nature_of_specimen", "excision biopsy toe", "Excision biopsy, toe", "Excision biopsy, toe."),
+    sec("macroscopy", "grey white foam area measuring two by one centimetre", "Grey-white foam area measuring 2 × 1 cm.", "Grey-white firm area measuring 2 × 1.5 cm, small cystic space."),
+    sec("microscopy", "sections show no atypia", "Sections show atypia. Granulomas are seen.", "Sections show no atypia."),
+    sec("diagnosis", "epidermal cyst right toe", "Epidermal cyst, right toe.", "Epidermal inclusion cyst, left toe. Clinical correlation advised."),
+  ],
+};
+const { sections: secs, edits } = analyseCase(madeUp);
+const find = (cat, pred = () => true) => edits.find((e) => e.category === cat && pred(e));
+test("unchanged, punctuation-only and edited sections; typed sections are left out", () => {
+  assert.deepEqual(secs.map((s) => s.status), ["unchanged", "format only", "edited", "edited", "edited"]);
+  const typed = analyseCase({ ...madeUp, sections: [{ ...madeUp.sections[0], history: [] }] }).sections[0];
+  assert.equal(typed.status, "typed");
+});
+test("a misheard word (it was in the transcript) → speech-to-text", () => {
+  const e = find("mishearing");
+  assert.ok(e, JSON.stringify(edits));
+  assert.deepEqual([e.from.toLowerCase(), e.to.toLowerCase(), e.stage], ["foam", "firm", "speech-to-text"]);
+});
+test("a changed number is serious; text from Not placed is a Segmenter problem", () => {
+  const n = find("number/unit change");
+  assert.ok(n && n.serious && /1\.5/.test(n.to));
+  const w = find("wrong section");
+  assert.ok(w && w.stage === "Segmenter" && /cystic/.test(w.to));
+});
+test("a lost 'no' and a changed side are serious; text the doctor didn't say is invented (Cleaner)", () => {
+  assert.ok(find("negation/laterality change", (e) => /no/.test(e.to) && e.serious && e.stage === "Cleaner"));
+  assert.ok(find("negation/laterality change", (e) => /left/.test(e.to) && e.serious));
+  const inv = find("extra/invented text");
+  assert.ok(inv && /Granulomas/.test(inv.from) && inv.stage === "Cleaner" && inv.serious);
+});
+test("the doctor's own additions are lab style, not errors", () => {
+  const add = find("doctor added", (e) => /correlation/i.test(e.to));
+  assert.ok(add && !add.serious && add.stage === "doctor (style)");
+});
+test("text moved between sections is 'wrong section'", () => {
+  const moved = analyseCase({
+    id: "case-02",
+    approved: true,
+    unplaced: [],
+    sections: [
+      sec("macroscopy", "received in formalin sections show cyst wall", "Received in formalin. Sections show cyst wall.", "Received in formalin."),
+      sec("microscopy", "", "", "Sections show cyst wall."),
+    ],
+  }).edits;
+  assert.ok(moved.some((e) => e.category === "wrong section" && e.section === "macroscopy → microscopy"), JSON.stringify(moved));
+});
+test("lab summary: accuracy, words per case, serious first, recurring problems", () => {
+  const r = analyseLab({ lab: "Made-up Lab", cases: [madeUp, { ...madeUp, id: "case-03" }], feedback: [{ kind: "term", heard_text: "a", suggested_text: "b", final_text: "b", accepted: true }] });
+  assert.equal(r.cases, 2);
+  assert.equal(r.sectionsDictated, 10);
+  assert.equal(Math.round(r.unchangedPct), 20);
+  assert.ok(r.wordsPerCase > 0);
+  assert.ok(r.serious.length >= 4);
+  assert.equal(r.recurring[0].cases.size, 2, "the same problem in both cases ranks first");
+  assert.deepEqual(r.feedbackByKind, { term: { accepted: 1, kept: 0 } });
+});
+
+test("edits made by accepting an OpenDesk suggestion are labelled as such", () => {
+  const c = {
+    id: "case-04", approved: true, unplaced: [],
+    sections: [{
+      section_key: "macroscopy", text: "Grey-white firm area.", raw_transcript: "grey white foam area", check_issues: [], suggestions: [],
+      history: [
+        { seq: 1, source: "dictation", raw_transcript: "grey white foam area", text_before: "", text_after: "Grey-white foam area.", suggestions_before: [], undone: false },
+        { seq: 2, source: "suggestion", raw_transcript: null, text_before: "Grey-white foam area.", text_after: "Grey-white firm area.", suggestions_before: [{ kind: "possible_mishearing" }], undone: false },
+      ],
+    }],
+  };
+  const e = analyseCase(c).edits[0];
+  assert.equal(e.category, "mishearing");
+  assert.match(e.note, /fixed with an OpenDesk suggestion/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

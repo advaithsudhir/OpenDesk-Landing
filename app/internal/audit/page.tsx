@@ -60,7 +60,7 @@ export default async function AuditPage() {
                 <td>{when(v.viewed_at)}</td>
                 <td>{v.staff ?? "—"}</td>
                 <td>{v.lab ?? "—"}</td>
-                <td>{v.action === "view_case" ? `Opened ${v.biopsy_no ?? "a case"}` : "Listed cases"}</td>
+                <td>{v.action === "view_case" ? `Opened ${v.biopsy_no ?? "a case"}` : v.action === "view_case_history" ? `Opened the history of ${v.biopsy_no ?? "a case"}` : v.action === "view_feedback" ? "Viewed suggestion outcomes" : "Listed cases"}</td>
               </tr>
             ))}
           </tbody>

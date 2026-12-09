@@ -41,3 +41,6 @@ certificates/
 .vercel
 .env*
 !.env.example
+
+# Private evaluation exports of real lab cases (de-identified). Never commit.
+private-eval/

@@ -50,7 +50,7 @@ export default function SupportAccessSection({ until, views }: { until: string |
         <div className={styles.group} style={{ marginTop: 8 }}>
           {views.slice(0, 10).map((v, i) => (
             <div key={i} className={styles.row}>
-              <span className={styles.rowMain}>{v.action === "view_case" ? "Opened a case" : "Listed your cases"}</span>
+              <span className={styles.rowMain}>{v.action === "view_case" ? "Opened a case" : v.action === "view_case_history" ? "Opened a case’s history" : v.action === "view_feedback" ? "Viewed suggestion outcomes" : "Listed your cases"}</span>
               <span className={styles.rowTime}>{formatWhen(v.viewed_at)}</span>
             </div>
           ))}
