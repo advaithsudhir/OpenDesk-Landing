@@ -4,11 +4,10 @@
 // "/" focuses the search box (see CaseView's shortcuts).
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { CaseRow } from "@/lib/app/cases";
 import { dayLabel, formatTime } from "@/lib/app/format";
 import styles from "../ui.module.css";
-import AppBrand from "./AppBrand";
 import { PlusIcon } from "./Icons";
 
 const FILTERS = [
@@ -30,6 +29,17 @@ export const QUEUE_SEARCH_ID = "queue-search";
 export default function CaseQueue({ cases, currentId, labName }: { cases: CaseRow[]; currentId: string; labName: string }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<(typeof FILTERS)[number]["key"]>("all");
+  // Keep the filter and search while moving between cases (this tab only).
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem("od.queue") ?? "{}") as { q?: string; f?: string };
+      if (saved.q) setQuery(saved.q);
+      if (FILTERS.some((x) => x.key === saved.f)) setFilter(saved.f as (typeof FILTERS)[number]["key"]);
+    } catch {
+      // ignore
+    }
+  }, []);
+  useEffect(() => sessionStorage.setItem("od.queue", JSON.stringify({ q: query, f: filter })), [query, filter]);
 
   const shown = useMemo(() => {
     const q = query.trim().toUpperCase().replace(/\s+/g, "");
@@ -40,15 +50,14 @@ export default function CaseQueue({ cases, currentId, labName }: { cases: CaseRo
 
   return (
     <nav aria-label="Cases">
-      <div className={styles.topBar}>
-        <AppBrand labName={labName} />
+      <div className={styles.titleRow}>
+        <h2 className={styles.largeTitle} style={{ fontSize: 28 }}>
+          Cases
+        </h2>
         <Link href="/app" className={styles.iconButton} aria-label="All cases and new case">
           <PlusIcon size={22} />
         </Link>
       </div>
-      <h2 className={styles.largeTitle} style={{ fontSize: 28 }}>
-        Cases
-      </h2>
       <label htmlFor={QUEUE_SEARCH_ID} className={styles.srOnly}>
         Search by biopsy number
       </label>

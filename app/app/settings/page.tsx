@@ -2,7 +2,6 @@ import { canEditContent, getAppContext } from "@/lib/app/context";
 import { createAdminClient } from "@/lib/supabase/admin";
 import NoLab from "../components/NoLab";
 import SettingsScreen from "../components/SettingsScreen";
-import TabBar from "../components/TabBar";
 
 export const metadata = { title: "Settings — OpenDesk" };
 
@@ -80,7 +79,6 @@ export default async function SettingsPage() {
         email={user.email ?? null}
         learned={learned}
       />
-      <TabBar active="settings" />
     </>
   );
 }

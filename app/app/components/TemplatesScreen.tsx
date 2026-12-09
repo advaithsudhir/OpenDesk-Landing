@@ -5,7 +5,6 @@ import { useCallback, useState } from "react";
 import { ApiError, sendJson } from "@/lib/app/api";
 import { SECTION_LABELS, SECTION_ORDER, type SectionKey } from "@/lib/app/format";
 import styles from "../ui.module.css";
-import AppBrand from "./AppBrand";
 import { ChevronRight, PlusIcon } from "./Icons";
 import Sheet from "./Sheet";
 
@@ -34,8 +33,7 @@ export default function TemplatesScreen({
 
   return (
     <main className={styles.page}>
-      <div className={styles.topBar}>
-        <AppBrand labName={labName} />
+      <div className={styles.topBar} style={{ justifyContent: "flex-end" }}>
         {canEdit && (
           <button type="button" className={styles.iconButton} onClick={() => setOpen({ mode: "new" })} aria-label="New template">
             <PlusIcon />

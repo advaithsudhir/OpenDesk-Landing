@@ -1,6 +1,5 @@
 import { canEditContent, getAppContext } from "@/lib/app/context";
 import NoLab from "../components/NoLab";
-import TabBar from "../components/TabBar";
 import TemplatesScreen, { type TemplateRow } from "../components/TemplatesScreen";
 
 export const metadata = { title: "Templates — OpenDesk" };
@@ -24,7 +23,6 @@ export default async function TemplatesPage() {
         canEdit={canEditContent(role)}
         loadFailed={!!error}
       />
-      <TabBar active="templates" />
     </>
   );
 }

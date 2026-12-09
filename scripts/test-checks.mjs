@@ -22,6 +22,7 @@ import { levelFromRms, NoSoundWatch } from "../lib/app/micLevel.ts";
 import { buildReportEmail, reportSections, reportSectionsHtml, reportSectionsText, reportSubject } from "../lib/report/email.ts";
 import { sendIdempotencyKey, sendReport } from "../lib/report/send.ts";
 import { checkDemoRequest, demoRequestEmail, DEMO_REQUEST_TO, RateLimiter } from "../lib/site/demoRequest.ts";
+import { DISCARD_QUESTION, leavesPage, listUrlFor } from "../lib/app/navState.ts";
 import { deidentifyDeep, deidentifyText, leftoverIdentifiers } from "../lib/eval/deidentify.ts";
 import { analyseCase, analyseLab } from "../lib/eval/analyze.ts";
 import { suggestBiopsyPattern, testPattern } from "../lib/internal/patterns.ts";
@@ -1150,6 +1151,23 @@ test("edits made by accepting an OpenDesk suggestion are labelled as such", () =
   const e = analyseCase(c).edits[0];
   assert.equal(e.category, "mishearing");
   assert.match(e.note, /fixed with an OpenDesk suggestion/);
+});
+
+/* ------------------------------------------------------------------ */
+console.log("App navigation");
+test("the Cases list's address keeps its filter and search (so Back, refresh and bookmarks keep them)", () => {
+  assert.equal(listUrlFor("all", ""), "/app");
+  assert.equal(listUrlFor("to_review", ""), "/app?filter=to_review");
+  assert.equal(listUrlFor("sent", " B99 "), "/app?filter=sent&q=B99");
+});
+test("unsaved-changes guard: only links that leave the page ask", () => {
+  const here = { origin: "https://getopendesk.com", pathname: "/app/cases/c1", search: "" };
+  assert.equal(leavesPage("/app", here), true);
+  assert.equal(leavesPage("/app/settings", here), true);
+  assert.equal(leavesPage("https://example.com/x", here), true);
+  assert.equal(leavesPage("/app/cases/c1", here), false, "same page");
+  assert.equal(leavesPage("/app/cases/c1#section-diagnosis", here), false, "a jump within the page");
+  assert.equal(DISCARD_QUESTION, "Discard unsaved changes?");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

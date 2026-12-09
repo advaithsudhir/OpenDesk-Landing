@@ -36,6 +36,7 @@ export default async function InternalLayout({ children }: { children: React.Rea
           <Link href="/internal/labs/new">New lab</Link>
           <Link href="/internal/demo-requests">Demo requests</Link>
           <Link href="/internal/audit">Audit log</Link>
+          <Link href="/app">Open the app</Link>
         </nav>
         <span className={styles.who}>
           {user.email} · {role}

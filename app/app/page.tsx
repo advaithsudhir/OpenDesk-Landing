@@ -3,11 +3,11 @@ import { redirect } from "next/navigation";
 import { getAppContext, needsWelcome } from "@/lib/app/context";
 import CasesScreen from "./components/CasesScreen";
 import NoLab from "./components/NoLab";
-import TabBar from "./components/TabBar";
 
 export const metadata = { title: "Cases — OpenDesk" };
 
-export default async function CasesPage() {
+export default async function CasesPage({ searchParams }: { searchParams: Promise<{ filter?: string; q?: string }> }) {
+  const { filter, q } = await searchParams;
   const { supabase, lab } = await getAppContext();
   if (!lab) return <NoLab />;
   // The first-time welcome, once per person.
@@ -16,8 +16,7 @@ export default async function CasesPage() {
 
   return (
     <>
-      <CasesScreen cases={cases} labId={lab.id} labName={lab.name} biopsyPattern={lab.biopsy_pattern} loadFailed={failed} />
-      <TabBar active="cases" />
+      <CasesScreen cases={cases} labId={lab.id} labName={lab.name} biopsyPattern={lab.biopsy_pattern} loadFailed={failed} initialFilter={filter ?? "all"} initialQuery={q ?? ""} />
     </>
   );
 }

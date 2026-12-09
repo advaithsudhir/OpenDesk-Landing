@@ -1,12 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { CaseRow } from "@/lib/app/cases";
 import { dayKey, dayLabel, formatTime } from "@/lib/app/format";
 import { keyLabel, useHoldToTalk } from "@/lib/app/holdToTalk";
 import styles from "../ui.module.css";
-import AppBrand from "./AppBrand";
+import { listUrlFor, rememberList, useListScroll } from "@/lib/app/navState";
 import { ChevronRight, PlusIcon } from "./Icons";
 import NewCaseFlow from "./NewCaseFlow";
 import { unlockAudio } from "@/lib/app/micLevel";
@@ -40,15 +40,23 @@ export default function CasesScreen({
   labName,
   biopsyPattern,
   loadFailed,
+  initialFilter = "all",
+  initialQuery = "",
 }: {
   cases: CaseRow[];
   labId: string;
   labName: string;
   biopsyPattern: string | null;
   loadFailed: boolean;
+  /** From the address (?filter=…&q=…), so Back and refresh keep the list as it was. */
+  initialFilter?: string;
+  initialQuery?: string;
 }) {
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<FilterKey>("all");
+  const [query, setQuery] = useState(initialQuery);
+  const [filter, setFilter] = useState<FilterKey>(FILTERS.some((f) => f.key === initialFilter) ? (initialFilter as FilterKey) : "all");
+  // Keep the address in step with the filter and search, and remember it for "← Cases".
+  useEffect(() => rememberList(listUrlFor(filter, query)), [filter, query]);
+  useListScroll(true);
   const [newCase, setNewCase] = useState(false);
   // Hold-to-talk (computers): hold the key to dictate a new case, release to process.
   const [holding, setHolding] = useState(false);
@@ -81,8 +89,8 @@ export default function CasesScreen({
 
   return (
     <main className={styles.page}>
-      <div className={styles.topBar}>
-        <AppBrand labName={labName} />
+      <div className={styles.titleRow}>
+        <h1 className={styles.largeTitle}>Cases</h1>
         <button type="button" className={styles.iconButton} onClick={() => {
             unlockAudio();
             setNewCase(true);
@@ -91,7 +99,6 @@ export default function CasesScreen({
           <PlusIcon />
         </button>
       </div>
-      <h1 className={styles.largeTitle}>Cases</h1>
 
       <label htmlFor="case-search" className={styles.srOnly}>
         Search by biopsy number

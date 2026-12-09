@@ -1201,3 +1201,235 @@ button.row {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---------- App top bar (every /app page) ---------- */
+
+.app {
+  --appbar-h: 52px;
+}
+
+.appBar {
+  position: sticky;
+  top: 0;
+  z-index: 40; /* above the case title bar and the approve bar; below sheets (50) */
+  padding-top: env(safe-area-inset-top);
+  border-bottom: 0.5px solid rgba(0, 0, 0, 0.12);
+  background: rgba(255, 255, 255, 0.96);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+}
+
+.appBarInner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: var(--appbar-h);
+  padding: 0 8px 0 12px;
+}
+
+.appBarLogo {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 4px;
+}
+
+.appBarBack {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 44px;
+  padding: 0 6px 0 0;
+  color: var(--accent);
+  font-size: 17px;
+  text-decoration: none;
+}
+
+.appBarLab {
+  overflow: hidden;
+  max-width: 260px;
+  padding-left: 12px;
+  border-left: 1px solid var(--divider);
+  color: var(--secondary);
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.appBarNav {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.appBarLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 10px;
+  color: var(--label);
+  font-size: 15px;
+  text-decoration: none;
+}
+
+.appBarLink:hover {
+  background: var(--fill);
+}
+
+.appBarLink[aria-current="page"] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.appBarAccount {
+  position: relative;
+  margin-left: auto;
+}
+
+.appBarNav + .appBarAccount {
+  margin-left: 4px;
+}
+
+.appBarButton {
+  min-height: 44px;
+  max-width: 220px;
+  overflow: hidden;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--label);
+  font-size: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.appBarButton:hover,
+.appBarIcon:hover {
+  background: var(--fill);
+}
+
+.appBarIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--label);
+  cursor: pointer;
+}
+
+.menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 45;
+  display: grid;
+  min-width: 220px;
+  padding: 6px;
+  border: 0.5px solid rgba(0, 0, 0, 0.12);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+}
+
+.menuWide {
+  position: fixed;
+  top: calc(var(--appbar-h) + env(safe-area-inset-top) + 4px);
+  left: 8px;
+  right: 8px;
+  min-width: 0;
+}
+
+.menuNote {
+  margin: 4px 10px 6px;
+  overflow: hidden;
+  color: var(--secondary);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.menuItem {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--label);
+  font-size: 16px;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.menuItem:hover,
+.menuItem[aria-current="page"] {
+  background: var(--fill);
+}
+
+/* Phone vs computer parts of the bar. */
+.appBarWide {
+  display: none !important;
+}
+
+@media (min-width: 760px) {
+  .appBarWide {
+    display: inline-flex !important;
+  }
+  .appBarPhone {
+    display: none !important;
+  }
+  .appBarInner {
+    padding: 0 16px 0 20px;
+  }
+}
+
+/* The case title bar sits under the top bar on phones (page scroll);
+   on the computer it's inside its own scrolling column. */
+.navBar {
+  top: calc(var(--appbar-h) + env(safe-area-inset-top));
+}
+
+@media (min-width: 1100px) {
+  .workspace {
+    height: calc(100dvh - var(--appbar-h));
+  }
+  .queueCol,
+  .reviewCol,
+  .reportCol {
+    height: calc(100dvh - var(--appbar-h));
+  }
+  .reportCol .navBar {
+    top: 0;
+  }
+}
+
+/* The page title row with the new-case button (Cases). */
+.titleRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.backLink svg,
+.appBarBack svg {
+  display: block;
+  flex: none;
+}
+
+@media (min-width: 1100px) {
+  /* "‹ Cases" on the case page: chevron and word on one line. */
+  .backLink.desktopOnly {
+    display: inline-flex;
+  }
+}

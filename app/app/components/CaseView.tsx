@@ -19,6 +19,7 @@ import { ChevronLeft, MicIcon } from "./Icons";
 import ProcessingSheet from "./ProcessingSheet";
 import RecordingSheet, { type Mode } from "./RecordingSheet";
 import { unlockAudio } from "@/lib/app/micLevel";
+import { useListUrl, useUnsavedChangesGuard } from "@/lib/app/navState";
 import { copyReport } from "@/lib/app/copyReport";
 import { reportSections, reportSectionsHtml, reportSectionsText } from "@/lib/report/email";
 import ShortcutHelp from "./ShortcutHelp";
@@ -138,6 +139,10 @@ export default function CaseView({
 
   const moveTarget = (item: UnplacedItem): SectionKey | null => moveTo[item.id] ?? item.likely_section ?? null;
   const byKey = useMemo(() => new Map(sections.map((s) => [s.section_key, s])), [sections]);
+  // "← Cases" returns to the list with its filter, search and scroll.
+  const listUrl = useListUrl();
+  // Typing in a section that isn't saved yet: ask before leaving the page.
+  useUnsavedChangesGuard(editing !== null && editText !== (byKey.get(editing)?.text ?? ""));
   const filled = sections.filter((s) => s.text.trim()).length;
   const reviewCount = sections.filter((s) => s.needs_review).length;
   const anyText = filled > 0;
@@ -556,11 +561,12 @@ export default function CaseView({
 
         <main className={`${styles.page} ${styles.pageWithSticky} ${styles.reportCol}`}>
           <div className={styles.navBar}>
-            <Link href="/app" className={`${styles.backLink} ${styles.phoneOnly}`}>
+            {/* On phones "← Cases" is in the top bar; here on computers. */}
+            <Link href={listUrl} className={`${styles.backLink} ${styles.desktopOnly}`}>
               <ChevronLeft />
               Cases
             </Link>
-            <span className={styles.desktopOnly} />
+            <span className={styles.phoneOnly} />
             <h1 className={styles.navTitle}>
               {caseInfo.biopsy_no}
               {caseInfo.is_test && <span className={styles.testBadge}>Test</span>}

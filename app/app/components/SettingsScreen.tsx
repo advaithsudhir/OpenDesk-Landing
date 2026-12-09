@@ -17,7 +17,6 @@ import HoldKeySetting from "./HoldKeySetting";
 import MembersSection, { type MemberRow } from "./MembersSection";
 import SupportAccessSection from "./SupportAccessSection";
 import styles from "../ui.module.css";
-import AppBrand from "./AppBrand";
 
 
 export default function SettingsScreen({
@@ -71,9 +70,6 @@ export default function SettingsScreen({
 
   return (
     <main className={styles.page}>
-      <div className={styles.topBar}>
-        <AppBrand labName={lab.name} />
-      </div>
       <h1 className={styles.largeTitle}>Settings</h1>
 
       <div aria-live="polite">
