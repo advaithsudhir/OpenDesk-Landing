@@ -189,13 +189,29 @@ function classifyHunk(h: Hunk, ctx: { caseId: string; section: string; heard: Se
   }
   const nf = numbersIn(h.from);
   const nt = numbersIn(h.to);
-  if (nf.length || nt.length || words(h.from).some((w) => UNITS.test(w)) || words(h.to).some((w) => UNITS.test(w))) {
-    const sameValues = nf.length === nt.length && nf.every((v, i) => Math.abs(v - nt[i]) < 1e-9);
+  // Digits written as Roman numerals (node levels: "2 and 3" -> "II and III",
+  // sometimes typed with the letter l) is a formatting choice, not a value change.
+  const romanish = (s: string) => /^[ivxl]{1,4}\)?$/i.test(s);
+  if ((nf.length && !nt.length && words(h.to).some(romanish)) || (nt.length && !nf.length && words(h.from).some(romanish))) {
+    return { ...base, category: "punctuation/format", serious: false, stage: "doctor (style)", note: "numbers written as Roman numerals" };
+  }
+  // Only a measurement (a digit, or a value next to a unit) counts as a
+  // number change. Spelled-out counts in prose ("one block", "single") don't.
+  const measureLike = (s: string) => /\d/.test(s) || words(s).some((w) => UNITS.test(w));
+  if (measureLike(h.from) || measureLike(h.to)) {
+    const df = (h.from.match(/\d+(?:\.\d+)?/g) ?? []).map(Number);
+    const dt = (h.to.match(/\d+(?:\.\d+)?/g) ?? []).map(Number);
+    const sameValues = df.length === dt.length && df.every((v, i) => Math.abs(v - dt[i]) < 1e-9);
     if (sameValues) return { ...base, category: "punctuation/format", serious: false, stage: "doctor (style)", note: "number or unit written differently" };
     return { ...base, category: "number/unit change", serious: true, stage: stageOf() };
   }
   if (/\[|\]/.test(h.from) || /\[[^\]]+\]/.test(ctx.draft)) {
     return { ...base, category: "template wording", serious: false, stage: "doctor (style)" };
+  }
+  // A large rewrite (the doctor retyped a whole phrase) is wording/style,
+  // not a number change just because a digit happened to move inside it.
+  if (words(h.from).length > 6 && words(h.to).length > 6) {
+    return { ...base, category: "wording/style", serious: false, stage: "doctor (style)", note: "retyped phrase" };
   }
   if (!h.from) {
     // The doctor added words: were they dictated (and lost), or new?
@@ -222,6 +238,8 @@ export function analyseCase(c: ExportCase): { sections: SectionResult[]; edits: 
   for (const s of c.sections) {
     const { draft, heard, dictated } = draftOf(s);
     const final = s.text ?? "";
+    // An empty section the doctor never touched is not "typed by hand".
+    if (!dictated && !final.trim() && !s.history.length) continue;
     if (!dictated) {
       sections.push({ caseId: c.id, section: s.section_key, status: "typed", draft, final, heard, wordsChanged: 0 });
       continue;

@@ -150,7 +150,10 @@ export default function CasesScreen({
                   {c.is_test && <span className={styles.testBadge}>Test</span>}
                 </div>
                       {c.specimen_label && <div className={styles.rowSub}>{c.specimen_label}</div>}
-                      <div className={`${styles.rowStatus} ${status.className}`}>{status.text}</div>
+                      <div className={`${styles.rowStatus} ${status.className}`}>
+                        {status.text}
+                        {c.toReview > 0 && c.status !== "sent" && <span className={styles.reviewPill}>{c.toReview} to review</span>}
+                      </div>
                     </div>
                     <span className={styles.rowTime}>{formatTime(c.created_at)}</span>
                     <span className={styles.chevron}>

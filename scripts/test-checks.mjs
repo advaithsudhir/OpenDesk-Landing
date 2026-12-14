@@ -1234,5 +1234,19 @@ await testAsync("ordinary suggestions are cleared; a carcinoma suggestion stays 
   assert.ok(!db.rpcArgs.p_feedback.some((f) => /carcinoma|involved/.test(f.suggested_text)), "critical ones not recorded as kept");
 });
 
+test("classifier fixes: Roman numerals, retyped phrases and empty sections", () => {
+  const sec = (k, h, d, f, extra = {}) => ({ section_key: k, text: f, raw_transcript: h, check_issues: [], suggestions: [], history: h === null ? [] : [{ seq: 1, source: "dictation", raw_transcript: h, text_before: "", text_after: d, suggestions_before: [], undone: false }], ...extra });
+  // Roman numerals for node levels: not a serious number change.
+  const roman = analyseCase({ id: "r", approved: true, unplaced: [], sections: [sec("nature_of_specimen", "a level 2 and 3 lymph node", "A, level 2 and 3 lymph node.", "A) Level ll and lll lymph node.")] });
+  assert.ok(!roman.edits.some((e) => e.serious), JSON.stringify(roman.edits));
+  // A retyped long phrase is wording/style, not a number change.
+  const rewrite = analyseCase({ id: "w", approved: true, unplaced: [], sections: [sec("macroscopy", "grey white tissue aggregate measures 2 cm tissue processed", "Grey-white tissue aggregate measures 2 cm. Tissue processed.", "Multiple grey-white soft tissue bits, aggregate measures 2 cm, all embedded in one block.")] });
+  assert.ok(!rewrite.edits.some((e) => e.serious), "a reword with the same number is not serious");
+  // An untouched empty section is not counted as "typed".
+  const withEmpty = analyseLab({ lab: "L", feedback: [], cases: [{ id: "e", approved: true, unplaced: [], sections: [sec("clinical_details", "swelling neck", "Swelling, neck.", "Swelling, neck."), sec("diagnosis", null, "", "")] }] }, { includeUnapproved: true });
+  assert.equal(withEmpty.sectionsTyped, 0, "the empty diagnosis isn't a typed section");
+  assert.equal(withEmpty.sectionsDictated, 1);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;

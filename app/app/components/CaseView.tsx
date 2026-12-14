@@ -132,6 +132,13 @@ export default function CaseView({
   const [approveAsk, setApproveAsk] = useState(false);
   const [correctedAsk, setCorrectedAsk] = useState(false);
   const [flash, setFlash] = useState<Set<string>>(new Set());
+  // One-time tip the first time suggestions appear (this device).
+  const [tipSeen, setTipSeen] = useState(true);
+  useEffect(() => setTipSeen(localStorage.getItem("od.suggTipSeen") === "1"), []);
+  const dismissTip = () => {
+    localStorage.setItem("od.suggTipSeen", "1");
+    setTipSeen(true);
+  };
   const pendingFlash = useRef<string[] | null>(null);
   const lastChanged = useRef<SectionKey | null>(null);
   // Hold-to-talk.
@@ -607,19 +614,35 @@ export default function CaseView({
           </div>
 
           {suggestionCount > 0 && (
-            <div className={styles.suggestionBar}>
-              <button type="button" className={styles.suggestionBarTitle} style={{ border: 0, background: "none", padding: 0, cursor: "pointer" }} onClick={() => goTo(items.find((i) => i.kind === "suggestion") ?? null)}>
-                Suggestions ({suggestionCount})
-              </button>
-              <button
-                type="button"
-                className={`${styles.textButton} ${styles.textButtonStrong}`}
-                disabled={safe.length === 0 || !!busy}
-                onClick={acceptAllSafe}
-                title="Accepts only confident word fixes in sections that no check has flagged"
-              >
-                {busy === "accept-all" ? "Accepting…" : safe.length ? `Accept all safe (${safe.length})` : "Accept all safe"}
-              </button>
+            <div className={styles.reviewBanner}>
+              <div className={styles.reviewBannerText}>
+                <strong>
+                  {suggestionCount} suggestion{suggestionCount === 1 ? "" : "s"} to review
+                </strong>
+                {criticalCount > 0 && (
+                  <span className={styles.amber} style={{ display: "block", fontSize: 13 }}>
+                    {criticalCount} {criticalCount === 1 ? "is" : "are"} about an important word — please check {criticalCount === 1 ? "it" : "each"} individually.
+                  </span>
+                )}
+              </div>
+              <div className={styles.reviewBannerActions}>
+                <button type="button" className={`${styles.button} ${styles.buttonSmall}`} onClick={() => goTo(items.find((i) => i.kind === "suggestion") ?? null)}>
+                  Start review
+                </button>
+                {safe.length > 0 && (
+                  <button type="button" className={styles.textButton} disabled={!!busy} onClick={acceptAllSafe} title="Accepts only confident word fixes in sections that no check has flagged">
+                    {busy === "accept-all" ? "Accepting…" : `Accept all safe (${safe.length})`}
+                  </button>
+                )}
+              </div>
+              {!tipSeen && (
+                <p className={styles.suggestTip} role="note">
+                  Tap <strong>Accept</strong> to fix a word in one tap. OpenDesk learns from every choice.
+                  <button type="button" className={styles.textButton} style={{ marginLeft: 8 }} onClick={dismissTip}>
+                    Got it
+                  </button>
+                </p>
+              )}
             </div>
           )}
 

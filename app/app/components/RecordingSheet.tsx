@@ -12,6 +12,8 @@ import { createMeter, NoSoundWatch, unlockAudio, type Meter } from "@/lib/app/mi
 export type Mode = "replace" | "append";
 
 const MAX_SECONDS = 15 * 60;
+/** Extra listening after Stop / key release, so the final word isn't clipped. */
+const TAIL_MS = 450;
 const WARN_SECONDS = 14 * 60;
 
 // Opus where the browser can record it; Safari without Opus falls back to AAC.
@@ -216,7 +218,10 @@ export default function RecordingSheet({
       cleanup();
       onDoneRef.current(blob, modeRef.current);
     };
-    r.stop();
+    // Keep the microphone open a moment longer so the last word isn't clipped
+    // (people often finish speaking just as they tap Stop or release the key).
+    if (r.state === "recording") window.setTimeout(() => r.state !== "inactive" && r.stop(), TAIL_MS);
+    else r.stop();
   }, [cleanup]);
   stopRef.current = stop;
 

@@ -1433,3 +1433,45 @@ button.row {
     display: inline-flex;
   }
 }
+
+/* "N to review" pill on a case row and in the case banner. */
+.reviewPill {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--amber-bg);
+  color: var(--amber);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Review banner on the case page. */
+.reviewBanner {
+  margin: 12px 0 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--card);
+}
+
+.reviewBannerText strong {
+  font-size: 16px;
+}
+
+.reviewBannerActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 10px;
+}
+
+.suggestTip {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--fill);
+  font-size: 14px;
+  line-height: 1.4;
+}

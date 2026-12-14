@@ -13,6 +13,8 @@ export type CaseRow = {
   sent_at: string | null;
   /** A test case (never used for learning). */
   is_test: boolean;
+  /** Pending suggestions across the case's sections (0 = nothing to review). */
+  toReview: number;
 };
 
 /** The lab's cases, newest first (the Cases screen and the computer's case queue). */
@@ -23,14 +25,14 @@ export async function loadCaseRows(
   const { data, error } = await supabase
     .from("cases")
     // "*": works before and after the test-cases migration (is_test).
-    .select("*, case_sections ( text ), email_log ( sent_at )")
+    .select("*, case_sections ( text, suggestions ), email_log ( sent_at )")
     .eq("lab_id", labId)
     .order("created_at", { ascending: false })
     .limit(500);
   if (error) console.error("Cases: reading cases failed", { code: error.code });
 
   const cases = (data ?? []).map((c) => {
-    const sections = (c.case_sections ?? []) as { text: string | null }[];
+    const sections = (c.case_sections ?? []) as { text: string | null; suggestions?: unknown[] }[];
     const sends = ((c.email_log ?? []) as { sent_at: string }[]).map((e) => e.sent_at).sort();
     return {
       id: c.id,
@@ -42,6 +44,7 @@ export async function loadCaseRows(
       total: sections.length || 5,
       sent_at: sends.at(-1) ?? null,
       is_test: !!c.is_test,
+      toReview: sections.reduce((n, s) => n + (Array.isArray(s.suggestions) ? s.suggestions.length : 0), 0),
     };
   });
   return { cases, failed: !!error };

@@ -104,6 +104,7 @@ export default function CaseQueue({ cases, currentId, labName }: { cases: CaseRo
                 {c.specimen_label && <div className={styles.rowSub}>{c.specimen_label}</div>}
                 <div className={`${styles.rowStatus} ${cls}`} style={{ fontSize: 13 }}>
                   {c.status === "sent" ? label : `${label} · ${c.filled} of ${c.total}`}
+                  {c.toReview > 0 && c.status !== "sent" && <span className={styles.reviewPill}>{c.toReview} to review</span>}
                 </div>
               </div>
               <span className={styles.rowTime} style={{ fontSize: 13, textAlign: "right" }}>

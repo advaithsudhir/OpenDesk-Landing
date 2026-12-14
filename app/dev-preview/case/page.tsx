@@ -57,6 +57,7 @@ export default function CasePreview() {
     total: 5,
     sent_at: null,
     is_test: true,
+    toReview: i === 0 ? 1 : 0,
   }));
   return (
     <div className={`${inter.variable} ${styles.app}`}>
