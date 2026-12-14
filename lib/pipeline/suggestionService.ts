@@ -6,6 +6,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createAdminClient } from "../supabase/admin";
+import { isCriticalSuggestion } from "./criticalTerms";
 import {
   applySuggestion,
   rebase,
@@ -104,33 +105,43 @@ export async function respondToSuggestion(
 }
 
 /** "Keep all as said": rejects every pending suggestion on the case, with feedback for each. */
-export async function keepAllAsSaid(supabase: SupabaseClient, caseId: string): Promise<{ status: string | null; kept: number }> {
+/**
+ * "Keep all as said": clears the ordinary pending suggestions (the text
+ * stays as dictated) and records that each was kept. Critical-word
+ * suggestions are LEFT pending — they must be reviewed one at a time — so
+ * the count of those is returned as `critical`.
+ */
+export async function keepAllAsSaid(supabase: SupabaseClient, caseId: string): Promise<{ status: string | null; kept: number; critical: number }> {
   const { rows } = await loadCase(supabase, caseId);
-  const withSuggestions = rows.filter((r) => ((r.suggestions ?? []) as Suggestion[]).length > 0);
-  if (!withSuggestions.length) return { status: null, kept: 0 };
-  const feedback = withSuggestions.flatMap((r) =>
-    ((r.suggestions ?? []) as Suggestion[]).map((s) => ({
-      kind: s.kind,
-      heard_text: s.current_text,
-      suggested_text: s.suggested_text,
-      final_text: null,
-      accepted: false,
-    }))
+  let critical = 0;
+  // Each section keeps its critical suggestions; the rest are cleared.
+  const sections = rows
+    .map((r) => {
+      const all = (r.suggestions ?? []) as Suggestion[];
+      const keepPending = all.filter(isCriticalSuggestion);
+      critical += keepPending.length;
+      return { r, all, cleared: all.filter((s) => !isCriticalSuggestion(s)), keepPending };
+    })
+    .filter((x) => x.cleared.length > 0);
+  if (!sections.length) return { status: null, kept: 0, critical };
+
+  const feedback = sections.flatMap((x) =>
+    x.cleared.map((s) => ({ kind: s.kind, heard_text: s.current_text, suggested_text: s.suggested_text, final_text: null, accepted: false }))
   );
   const { data: status, error } = await supabase.rpc("save_suggestion_outcome", {
     p_case_id: caseId,
-    p_sections: withSuggestions.map((r) => ({
-      section_key: r.section_key,
-      expected_text: r.text ?? "",
-      text: r.text ?? "",
-      suggestions: [],
-      check_source: r.check_source ?? r.text ?? "",
+    p_sections: sections.map((x) => ({
+      section_key: x.r.section_key,
+      expected_text: x.r.text ?? "",
+      text: x.r.text ?? "",
+      suggestions: x.keepPending, // critical suggestions stay on screen
+      check_source: x.r.check_source ?? x.r.text ?? "",
     })),
     p_feedback: feedback,
     p_source: "reject",
   });
   if (error) throw error;
-  return { status: (status as string) ?? null, kept: feedback.length };
+  return { status: (status as string) ?? null, kept: feedback.length, critical };
 }
 
 /** Undo the last change to a section (a moved text undoes both sections). */

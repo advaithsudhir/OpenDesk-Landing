@@ -19,6 +19,7 @@ import { ChevronLeft, MicIcon } from "./Icons";
 import ProcessingSheet from "./ProcessingSheet";
 import RecordingSheet, { type Mode } from "./RecordingSheet";
 import { unlockAudio } from "@/lib/app/micLevel";
+import { isCriticalSuggestion } from "@/lib/pipeline/criticalTerms";
 import { useListUrl, useUnsavedChangesGuard } from "@/lib/app/navState";
 import { copyReport } from "@/lib/app/copyReport";
 import { reportSections, reportSectionsHtml, reportSectionsText } from "@/lib/report/email";
@@ -160,6 +161,7 @@ export default function CaseView({
     return out;
   }, [unplaced, byKey, rt]);
   const suggestionCount = items.filter((i) => i.kind === "suggestion").length;
+  const criticalCount = items.filter((i) => i.kind === "suggestion" && isCriticalSuggestion(i.suggestion)).length;
   const safe = items.filter((i): i is Extract<ReviewItem, { kind: "suggestion" }> => i.kind === "suggestion" && isSafe(i.suggestion, i.section));
   const current = items.find((i) => i.id === currentId) ?? null;
   const sheetOpen = !!(recording || processing || versionsFor || helpOpen || approveAsk || correctedAsk);
@@ -441,9 +443,18 @@ export default function CaseView({
     setBusy("keep-all");
     setError(null);
     try {
-      await sendJson(`/api/cases/${caseInfo.id}/keep-all`, "POST", {});
+      const res = await sendJson<{ critical: number }>(`/api/cases/${caseInfo.id}/keep-all`, "POST", {});
       setApproveAsk(false);
       setBusy(null);
+      // Critical-word suggestions are never waved through: they stay and must be checked one at a time.
+      if (res.critical > 0) {
+        setNotice(
+          `${res.critical} suggestion${res.critical === 1 ? " is" : "s are"} about an important word (like carcinoma or a margin). Please check ${res.critical === 1 ? "it" : "each one"} before approving.`
+        );
+        router.refresh();
+        setTimeout(() => goTo(items.find((i) => i.kind === "suggestion" && isCriticalSuggestion(i.suggestion)) ?? null), 150);
+        return;
+      }
       await sendOrAsk();
     } catch (err) {
       fail(err);
@@ -998,6 +1009,11 @@ export default function CaseView({
             <p className={styles.muted} style={{ margin: "0 0 16px", fontSize: 15 }}>
               Review them, or keep everything exactly as it was said and continue.
             </p>
+            {criticalCount > 0 && (
+              <p className={`${styles.notice} ${styles.noticeAmber}`} style={{ margin: "0 0 12px", fontSize: 14 }}>
+                {criticalCount} {criticalCount === 1 ? "is" : "are"} about an important word (like carcinoma or a margin) and must be checked one at a time; “Keep all as said” won’t clear {criticalCount === 1 ? "it" : "them"}.
+              </p>
+            )}
             <button
               type="button"
               className={`${styles.button} ${styles.buttonBlock}`}
@@ -1007,10 +1023,10 @@ export default function CaseView({
                 goTo(items.find((i) => i.kind === "suggestion") ?? null);
               }}
             >
-              Review
+              Review{suggestionCount > 1 ? ` (1 of ${suggestionCount})` : ""}
             </button>
             <button type="button" className={`${styles.textButton} ${styles.buttonBlock}`} style={{ width: "100%", marginTop: 6 }} disabled={busy === "keep-all"} onClick={keepAllAndApprove}>
-              {busy === "keep-all" ? "Keeping…" : "Keep all as said"}
+              {busy === "keep-all" ? "Keeping…" : criticalCount > 0 ? "Keep the rest as said" : "Keep all as said"}
             </button>
             <button type="button" className={`${styles.textButton} ${styles.buttonBlock}`} style={{ width: "100%" }} onClick={() => setApproveAsk(false)}>
               Cancel

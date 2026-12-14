@@ -59,6 +59,9 @@ export default function AppTopBar({
 
   const accountItems = (
     <>
+      <Link href={`/account/name?next=${encodeURIComponent(pathname)}`} className={styles.menuItem} role="menuitem">
+        Edit name
+      </Link>
       <Link href={`/account/security?next=${encodeURIComponent(pathname)}`} className={styles.menuItem} role="menuitem">
         Two-step login
       </Link>

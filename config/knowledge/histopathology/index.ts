@@ -161,6 +161,12 @@ export const MISHEARINGS: Mishearing[] = [
   { pattern: "\\b(?:sirosa|cirrosa)\\b", suggestion: "serosa", reason: "probably \"serosa\"" },
   { pattern: "\\bgranuloma tous\\b", suggestion: "granulomatous", reason: "probably \"granulomatous\"" },
   { pattern: "\\bformal in\\b", suggestion: "formalin", reason: "probably \"formalin\"" },
+  // Seen in real dictations (Dec 2026 review): short one-line recordings.
+  { pattern: "\\bsinoma\\b", suggestion: "carcinoma", reason: "\"sinoma\" is not a word; it sounds like \"carcinoma\"" },
+  { pattern: "\\bprostatic gbs\\b", suggestion: "prostatic chips", reason: "\"prostatic GBS\" is probably \"prostatic chips\" (TURP chips)" },
+  { pattern: "\\b(?:wild|wile|white) local excision\\b", suggestion: "wide local excision", reason: "probably \"wide local excision\"" },
+  { pattern: "\\bat section (shows|lobulated|grey|gray|is|shows:)\\b", suggestion: "cut section $1", reason: "\"at section\" is probably \"cut section\"" },
+  { pattern: "\\bgrey tan\\b", suggestion: "grey-tan", reason: "spelling: \"grey-tan\"" },
 ];
 
 /** Speech-to-text keyterms from the pack, most useful first. */

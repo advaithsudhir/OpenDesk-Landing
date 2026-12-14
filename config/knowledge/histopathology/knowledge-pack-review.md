@@ -117,6 +117,11 @@ Laterality and position words: left, right, bilateral, upper, lower, outer, inne
 | `(sirosa|cirrosa)` | serosa | probably "serosa" |
 | `granuloma tous` | granulomatous | probably "granulomatous" |
 | `formal in` | formalin | probably "formalin" |
+| `sinoma` | carcinoma | "sinoma" is not a word; it sounds like "carcinoma" |
+| `prostatic gbs` | prostatic chips | "prostatic GBS" is probably "prostatic chips" (TURP chips) |
+| `(wild|wile|white) local excision` | wide local excision | probably "wide local excision" |
+| `at section (shows|lobulated|grey|gray|is|shows:)` | cut section $1 | "at section" is probably "cut section" |
+| `grey tan` | grey-tan | spelling: "grey-tan" |
 
 ## Speech-to-text keyterms from the pack (in order; cut to the provider's limit after the lab's own words)
 

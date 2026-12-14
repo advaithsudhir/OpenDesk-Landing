@@ -28,6 +28,8 @@ export async function finishInvite(_prev: AcceptState, formData: FormData): Prom
   if (!name) return { error: "Enter your name." };
   if (name.length > 100) return { error: "That name is too long." };
   if (password.length < 8) return { error: "Use a password of at least 8 characters." };
+  // Your name is shown in the app; it must not be your password.
+  if (name === password.trim()) return { error: "Your name can't be the same as your password. Please use a different name." };
 
   const supabase = await createClient();
   const {

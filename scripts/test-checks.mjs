@@ -22,6 +22,8 @@ import { levelFromRms, NoSoundWatch } from "../lib/app/micLevel.ts";
 import { buildReportEmail, reportSections, reportSectionsHtml, reportSectionsText, reportSubject } from "../lib/report/email.ts";
 import { sendIdempotencyKey, sendReport } from "../lib/report/send.ts";
 import { checkDemoRequest, demoRequestEmail, DEMO_REQUEST_TO, RateLimiter } from "../lib/site/demoRequest.ts";
+import { hasCriticalTerm, isCriticalSuggestion } from "../lib/pipeline/criticalTerms.ts";
+import { keepAllAsSaid } from "../lib/pipeline/suggestionService.ts";
 import { DISCARD_QUESTION, leavesPage, listUrlFor } from "../lib/app/navState.ts";
 import { deidentifyDeep, deidentifyText, leftoverIdentifiers } from "../lib/eval/deidentify.ts";
 import { analyseCase, analyseLab } from "../lib/eval/analyze.ts";
@@ -1175,6 +1177,61 @@ test("unapproved cases are left out unless asked for, and counted separately", (
   assert.equal(analyseLab(x).cases, 1);
   const all = analyseLab(x, { includeUnapproved: true });
   assert.deepEqual([all.cases, all.approvedCases], [2, 1]);
+});
+
+/* ------------------------------------------------------------------ */
+console.log("Critical words and new mishearings");
+test("isCriticalSuggestion flags meaning-changing words, not ordinary ones", () => {
+  assert.equal(isCriticalSuggestion({ current_text: "sinoma", suggested_text: "carcinoma" }), true);
+  assert.equal(isCriticalSuggestion({ current_text: "no atypia", suggested_text: "atypia" }), true);
+  assert.equal(isCriticalSuggestion({ current_text: "foam", suggested_text: "firm" }), false);
+  assert.equal(isCriticalSuggestion({ current_text: "into cassette", suggested_text: "in two cassettes" }), false);
+  assert.ok(hasCriticalTerm("Margins are free") && hasCriticalTerm("benign lesion"));
+});
+test("new mishearings from the real-case review", () => {
+  const say = (t) => findMishearings(histopathology.commonMishearings, t).map((m) => [m.current_text.toLowerCase(), m.suggested_text.toLowerCase()]);
+  assert.deepEqual(say("Sinoma, left breast."), [["sinoma", "carcinoma"]]);
+  assert.deepEqual(say("Prostatic GBS."), [["prostatic gbs", "prostatic chips"]]);
+  assert.deepEqual(say("Wild local excision."), [["wild local excision", "wide local excision"]]);
+  assert.deepEqual(say("At section shows a cyst."), [["at section shows", "cut section shows"]]);
+});
+
+console.log("Keep all as said leaves critical suggestions pending");
+async function fakeKeepDb(sections) {
+  let rpcArgs = null;
+  const db = {
+    get rpcArgs() { return rpcArgs; },
+    from(table) {
+      return {
+        select: () => ({
+          eq: () => {
+            const p = Promise.resolve({ data: table === "cases" ? null : sections, error: null });
+            p.maybeSingle = async () => ({ data: { id: "c1" } });
+            return p;
+          },
+        }),
+      };
+    },
+    rpc: async (_name, args) => ((rpcArgs = args), { data: "to_review", error: null }),
+  };
+  return db;
+}
+await testAsync("ordinary suggestions are cleared; a carcinoma suggestion stays on screen and isn't recorded as kept", async () => {
+  const sections = [
+    { section_key: "macroscopy", text: "Grey-white foam area, margins clear.", check_source: "", suggestions: [
+      { id: "a", kind: "possible_mishearing", current_text: "foam", suggested_text: "firm" },
+      { id: "m", kind: "possible_mishearing", current_text: "margins clear", suggested_text: "margins involved" },
+    ] },
+    { section_key: "diagnosis", text: "Sinoma, left breast.", check_source: "", suggestions: [{ id: "b", kind: "possible_mishearing", current_text: "sinoma", suggested_text: "carcinoma" }] },
+  ];
+  const db = await fakeKeepDb(sections);
+  const r = await keepAllAsSaid(db, "c1");
+  assert.equal(r.critical, 2, "margins + carcinoma left");
+  assert.equal(r.kept, 1, "only the foam one kept");
+  const macro = db.rpcArgs.p_sections.find((s) => s.section_key === "macroscopy");
+  assert.equal(macro.suggestions.length, 1, "the margins suggestion stays pending in a cleared section");
+  assert.ok(!db.rpcArgs.p_sections.some((s) => s.section_key === "diagnosis"), "a section with only a critical suggestion is left untouched");
+  assert.ok(!db.rpcArgs.p_feedback.some((f) => /carcinoma|involved/.test(f.suggested_text)), "critical ones not recorded as kept");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
