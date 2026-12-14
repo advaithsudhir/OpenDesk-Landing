@@ -18,10 +18,19 @@
  */
 
 export type CheckIssue = {
-  type: "NUMBER" | "NEGATION" | "LATERALITY" | "CRITICAL_TERM";
+  type: "NUMBER" | "NEGATION" | "LATERALITY" | "CRITICAL_TERM" | "SCRIPT";
   message: string;
   detail: string[];
 };
+
+// Non-Latin scripts speech-to-text can slip into (Arabic, the Indic scripts,
+// Thai, CJK). Any of these in a report is a mistake to flag, never silently keep.
+const NON_LATIN = /[؀-ۿऀ-ൿ฀-๿぀-ヿ一-鿿]+/gu;
+
+/** Runs of non-English-script text in `text` (empty if it's all Latin). */
+export function findNonLatin(text: string): string[] {
+  return [...new Set(text.match(NON_LATIN) ?? [])];
+}
 
 export type CheckResult = {
   ok: boolean;
@@ -277,6 +286,16 @@ export function runReportChecks(
       type: "CRITICAL_TERM",
       message: "A critical diagnostic word differs.",
       detail: termDiffs,
+    });
+  }
+
+  // 5. Non-English script (speech-to-text switched language)
+  const foreign = findNonLatin(cleaned);
+  if (foreign.length) {
+    issues.push({
+      type: "SCRIPT",
+      message: "Part of this section is in a non-English script, which speech-to-text can produce by mistake. Please check and retype it.",
+      detail: foreign,
     });
   }
 

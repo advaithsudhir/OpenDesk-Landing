@@ -167,13 +167,52 @@ export const MISHEARINGS: Mishearing[] = [
   { pattern: "\\b(?:wild|wile|white) local excision\\b", suggestion: "wide local excision", reason: "probably \"wide local excision\"" },
   { pattern: "\\bat section (shows|lobulated|grey|gray|is|shows:)\\b", suggestion: "cut section $1", reason: "\"at section\" is probably \"cut section\"" },
   { pattern: "\\bgrey tan\\b", suggestion: "grey-tan", reason: "spelling: \"grey-tan\"" },
+  // Spoken abbreviations that come out as separate words or another script.
+  { pattern: "\\bar so\\b", suggestion: "RSO", reason: "\"ar so\" is probably \"RSO\" (right salpingo-oophorectomy)" },
+  { pattern: "\\bel so\\b", suggestion: "LSO", reason: "\"el so\" is probably \"LSO\" (left salpingo-oophorectomy)" },
+  { pattern: "\\btee ay aych\\b", suggestion: "TAH", reason: "\"tee ay aych\" is probably \"TAH\"" },
+  { pattern: "\\bbee es oh\\b", suggestion: "BSO", reason: "\"bee es oh\" is probably \"BSO\"" },
+  { pattern: "अरसो", suggestion: "RSO", reason: "\"अरसो\" is probably \"RSO\" (speech-to-text used Hindi script)" },
 ];
 
 /** Speech-to-text keyterms from the pack, most useful first. */
+/** Common surgical/gynae abbreviations and their full forms, so speech-to-text spells them out. */
+export const ABBREVIATIONS: { short: string; full: string }[] = [
+  { short: "TAH", full: "total abdominal hysterectomy" },
+  { short: "BSO", full: "bilateral salpingo-oophorectomy" },
+  { short: "RSO", full: "right salpingo-oophorectomy" },
+  { short: "LSO", full: "left salpingo-oophorectomy" },
+  { short: "TAH-BSO", full: "total abdominal hysterectomy with bilateral salpingo-oophorectomy" },
+  { short: "MRM", full: "modified radical mastectomy" },
+  { short: "LSCS", full: "lower segment caesarean section" },
+  { short: "D&C", full: "dilatation and curettage" },
+  { short: "AUB", full: "abnormal uterine bleeding" },
+  { short: "BPH", full: "benign prostatic hyperplasia" },
+  { short: "TURP", full: "transurethral resection of the prostate" },
+  { short: "MNG", full: "multinodular goitre" },
+  { short: "salpingectomy", full: "salpingectomy" },
+  { short: "salpingo-oophorectomy", full: "salpingo-oophorectomy" },
+  { short: "hysterectomy", full: "hysterectomy" },
+  { short: "lap chole", full: "laparoscopic cholecystectomy" },
+];
+
+/**
+ * Known non-English-script slips, mapped to the English they almost
+ * certainly stand for (offered as a one-tap suggestion, never applied
+ * automatically). "अरसो" (Devanagari) → "RSO".
+ */
+export const SCRIPT_FIXES: Record<string, string> = {
+  "अरसो": "RSO",
+  "आरएसओ": "RSO",
+  "बीएसओ": "BSO",
+  "टीएएच": "TAH",
+};
+
 export function packKeyterms(): string[] {
   return [
     ...["bit", "bits", "firm", "cassette", "cassettes", "formalin", "cores", "linear", "cystic", "excision"],
     ...["toe", "finger", "great toe", "thumb", "nail bed", "left", "right"],
+    ...ABBREVIATIONS.flatMap((a) => [a.short, a.full]),
     ...SPECIMEN_TYPES.map((s) => s.type),
     ...MICROSCOPY_PHRASES.filter((p) => p.split(" ").length <= 3),
     ...Object.values(DIAGNOSES_BY_SITE).flat(),

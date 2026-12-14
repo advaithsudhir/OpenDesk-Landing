@@ -92,7 +92,9 @@ async function deepgram(audio: Uint8Array, mimeType: string, terms: string[]) {
   const send = (keyterms: string[]) => {
     const url = new URL("https://api.deepgram.com/v1/listen");
     url.searchParams.set("model", DEEPGRAM_MODEL);
+    // English (India accent); a fixed language, so no code-switching to another script.
     url.searchParams.set("language", "en-IN");
+    url.searchParams.set("detect_language", "false");
     url.searchParams.set("smart_format", "true");
     // Don't let Deepgram keep this audio for model improvement.
     url.searchParams.set("mip_opt_out", "true");
@@ -163,6 +165,9 @@ async function assemblyai(audio: Uint8Array, terms: string[], context: string | 
         audio_url: upload_url,
         speech_models: [ASSEMBLYAI_MODEL],
         language_code: "en",
+        // Force English: never auto-detect or switch language/script (which
+        // produced Hindi/Devanagari output for an English abbreviation).
+        language_detection: false,
         domain: "medical-v1", // Medical Mode
         // Keyterms (AssemblyAI's current name for word boost); at most 6 words a phrase.
         keyterms_prompt: terms.filter((t) => t.split(/\s+/).length <= 6),

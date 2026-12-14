@@ -7,13 +7,13 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { histopathology, REPORT_TYPES, sectionKeys } from "../config/report-types/index.ts";
-import { checkTemplateUse, fillTemplate, isFillerOnly, normaliseDimensions, runReportChecks } from "../reportChecks.ts";
+import { checkTemplateUse, fillTemplate, isFillerOnly, normaliseDimensions, runReportChecks, findNonLatin } from "../reportChecks.ts";
 import { MISSING_REASON, resolveAssignments } from "../lib/pipeline/assign.ts";
 import { findBiopsyNumber, isBiopsyLeadOnly, removeWordSequence, spokenToId } from "../lib/pipeline/biopsy.ts";
 import { segmentTranscript, withoutHint } from "../lib/pipeline/segment.ts";
 import { cleanSpecimenLabel, labelIsAutomatic, specimenLabelFrom } from "../lib/pipeline/specimen.ts";
 import { buildSttTerms, estimateTokens, MAX_TERM_TOKENS, MAX_TERMS } from "../lib/pipeline/sttTerms.ts";
-import { detectSpecimen, KNOWLEDGE_PACK_STATUS, packKeyterms } from "../config/knowledge/histopathology/index.ts";
+import { ABBREVIATIONS, detectSpecimen, KNOWLEDGE_PACK_STATUS, packKeyterms, SCRIPT_FIXES } from "../config/knowledge/histopathology/index.ts";
 import { aggregateEditRules, deidentify, diffEdits, findMishearings, formatExamples, pickExamples } from "../lib/pipeline/labLearning.ts";
 import { renderReview, REVIEW_PATH } from "./build-knowledge-review.mjs";
 import { BACKUP_MARK, transcribe } from "../lib/pipeline/stt.ts";
@@ -1246,6 +1246,31 @@ test("classifier fixes: Roman numerals, retyped phrases and empty sections", () 
   const withEmpty = analyseLab({ lab: "L", feedback: [], cases: [{ id: "e", approved: true, unplaced: [], sections: [sec("clinical_details", "swelling neck", "Swelling, neck.", "Swelling, neck."), sec("diagnosis", null, "", "")] }] }, { includeUnapproved: true });
   assert.equal(withEmpty.sectionsTyped, 0, "the empty diagnosis isn't a typed section");
   assert.equal(withEmpty.sectionsDictated, 1);
+});
+
+/* ------------------------------------------------------------------ */
+console.log("Non-English script safety net");
+test("findNonLatin spots Devanagari / Malayalam / Arabic / CJK, not plain English", () => {
+  assert.deepEqual(findNonLatin("अरसो received"), ["अरसो"]);
+  assert.ok(findNonLatin("ഗ്രേ").length && findNonLatin("مرحبا").length && findNonLatin("検体").length);
+  assert.deepEqual(findNonLatin("RSO received in formalin, 2 × 1 cm."), []);
+});
+test("the code checks flag a non-English section for review and don't pass it silently", () => {
+  const r = runReportChecks("rso received", "अरसो received in formalin.");
+  assert.equal(r.ok, false);
+  assert.ok(r.issues.some((i) => i.type === "SCRIPT"));
+});
+test("the knowledge pack offers अरसो -> RSO and spoken abbreviations, never converting automatically", () => {
+  const say = (t) => findMishearings(histopathology.commonMishearings, t).map((m) => [m.current_text, m.suggested_text]);
+  assert.deepEqual(say("अरसो received."), [["अरसो", "RSO"]]);
+  assert.deepEqual(say("Ar so received."), [["Ar so", "RSO"]]);
+  assert.deepEqual(say("Tee ay aych BSO."), [["Tee ay aych", "TAH"]]);
+  assert.equal(SCRIPT_FIXES["अरसो"], "RSO");
+});
+test("abbreviations are in the speech keyterms (full forms too)", () => {
+  const terms = packKeyterms();
+  for (const a of ["RSO", "TAH", "BSO", "salpingo-oophorectomy", "modified radical mastectomy"]) assert.ok(terms.includes(a), a);
+  assert.ok(ABBREVIATIONS.some((a) => a.short === "RSO" && /salpingo-oophorectomy/.test(a.full)));
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
