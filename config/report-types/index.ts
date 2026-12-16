@@ -1,7 +1,7 @@
 import { histopathology } from "./histopathology";
 import type { ReportType } from "./types";
 
-export { isBold, sectionKeys, sectionLabel } from "./types";
+export { isBold, sectionKeys, sectionLabel, sttContextFor } from "./types";
 export type { Mishearing, ReportType, SectionDef, SectionHeadings } from "./types";
 export { histopathology };
 

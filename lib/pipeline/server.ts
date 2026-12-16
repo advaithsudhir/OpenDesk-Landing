@@ -10,7 +10,7 @@ import { createAdminClient } from "../supabase/admin";
 import { createClient } from "../supabase/server";
 export { matchesPattern } from "./biopsy";
 import { labelIsAutomatic, specimenLabelFrom } from "./specimen";
-import { aggregateEditRules, onlyThisLabsRealCases, type LearningRow, type EditPair, type LabExample } from "./labLearning";
+import { aggregateEditRules, onlyThisLabsRealCases, textKeyterms, type LearningRow, type EditPair, type LabExample } from "./labLearning";
 import { buildSttTerms } from "./sttTerms";
 import { ServiceError } from "./suggestionService";
 import { getReportType, sectionKeys, type ReportType } from "../../config/report-types";
@@ -146,8 +146,13 @@ export async function loadLabContext(
  * template phrases and glossary, then built-in anatomy words, within the
  * provider's limits (see sttTerms.ts).
  */
-export function sttTerms(lab: LabContext): string[] {
-  return buildSttTerms(lab);
+export function sttTerms(lab: LabContext, priorWords: string[] = []): string[] {
+  return buildSttTerms(lab, priorWords);
+}
+
+/** Distinctive words from the case's already-filled sections, for this recording's keyterms. */
+export function caseKeyterms(existing: Record<string, string> | undefined): string[] {
+  return existing ? textKeyterms(Object.values(existing)) : [];
 }
 
 /**

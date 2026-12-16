@@ -94,6 +94,13 @@ export const histopathology: ReportType = {
   ],
 
   sttContext: "Histopathology grossing and microscopy dictation, Indian English.",
+  sttSectionContext: {
+    clinical_details: "Clinical details of a histopathology case, Indian English.",
+    nature_of_specimen: "The nature of a histopathology specimen (e.g. excision biopsy, hysterectomy), Indian English.",
+    macroscopy: "Gross description of a histopathology specimen: fragments, measurements, cut section, Indian English.",
+    microscopy: "Microscopy findings of a histopathology case, Indian English.",
+    diagnosis: "Histopathology diagnosis, Indian English.",
+  },
 
   // From the shared knowledge pack (config/knowledge/histopathology).
   commonMishearings: MISHEARINGS,

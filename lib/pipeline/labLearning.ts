@@ -150,6 +150,18 @@ const STOP = new Set([
   "multiple", "single", "largest", "between", "without", "evidence", "approximately", "surface", "appears", "together",
 ]);
 
+/** Distinctive words from some texts (e.g. a case's earlier sections), for speech-to-text keyterms. */
+export function textKeyterms(texts: (string | null | undefined)[], max = 24): string[] {
+  const counts = new Map<string, number>();
+  for (const t of texts) {
+    for (const w of (t ?? "").toLowerCase().match(/[a-z][a-z-]{4,}/g) ?? []) {
+      if (STOP.has(w)) continue;
+      counts.set(w, (counts.get(w) ?? 0) + 1);
+    }
+  }
+  return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "en")).slice(0, max).map(([w]) => w);
+}
+
 /** Distinctive words from approved examples and templates, for speech-to-text keyterms (most frequent first). */
 export function exampleWords(examples: LabExample[], templates: Template[], max = 30): string[] {
   const counts = new Map<string, number>();

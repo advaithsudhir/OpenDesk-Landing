@@ -29,6 +29,7 @@ import {
 } from "./prompts";
 import { detectSpecimen } from "../../config/knowledge/histopathology";
 import { findMishearings, formatExamples, pickExamples } from "./labLearning";
+import { fitsSection, isGrossMicroSwap } from "./sectionFit";
 import { segmentTranscript, withoutHint, type Segment } from "./segment";
 import { newSuggestionId, rebase, type Suggestion } from "./suggestions";
 import { CHECKER_SYSTEM, CLEANER_SYSTEM, SEGMENTER_SYSTEM } from "./systemPrompts";
@@ -490,6 +491,12 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
       // dictation, except to give back text that was kept out of one.
       const isRedirect = redirected.has(p.id);
       if (offLimits.has(a.second_choice) && !isRedirect) continue;
+      // Gross text kept in Macroscopy because "macroscopy" was misheard as
+      // "microscopy" (and no gross text elsewhere): keep it, no suggestion.
+      if (!isRedirect && isGrossMicroSwap(key, a.second_choice) && fitsSection(key, span.text) && !filled.includes(a.second_choice)) continue;
+      // Otherwise only suggest a move when genuinely unsure, or when the
+      // content doesn't clearly fit here (it likely just followed a heading).
+      if (!isRedirect && a.confidence !== "low" && fitsSection(key, span.text)) continue;
       suggestions.push({
         id: newSuggestionId(),
         section_key: key,

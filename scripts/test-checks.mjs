@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { histopathology, REPORT_TYPES, sectionKeys } from "../config/report-types/index.ts";
+import { histopathology, REPORT_TYPES, sectionKeys, sttContextFor } from "../config/report-types/index.ts";
 import { checkTemplateUse, fillTemplate, isFillerOnly, normaliseDimensions, runReportChecks, findNonLatin } from "../reportChecks.ts";
 import { MISSING_REASON, resolveAssignments } from "../lib/pipeline/assign.ts";
 import { findBiopsyNumber, isBiopsyLeadOnly, removeWordSequence, spokenToId } from "../lib/pipeline/biopsy.ts";
@@ -22,6 +22,8 @@ import { levelFromRms, NoSoundWatch } from "../lib/app/micLevel.ts";
 import { buildReportEmail, reportSections, reportSectionsHtml, reportSectionsText, reportSubject } from "../lib/report/email.ts";
 import { sendIdempotencyKey, sendReport } from "../lib/report/send.ts";
 import { checkDemoRequest, demoRequestEmail, DEMO_REQUEST_TO, RateLimiter } from "../lib/site/demoRequest.ts";
+import { fitsSection, isGrossMicroSwap } from "../lib/pipeline/sectionFit.ts";
+import { textKeyterms } from "../lib/pipeline/labLearning.ts";
 import { hasCriticalTerm, isCriticalSuggestion } from "../lib/pipeline/criticalTerms.ts";
 import { keepAllAsSaid } from "../lib/pipeline/suggestionService.ts";
 import { DISCARD_QUESTION, leavesPage, listUrlFor } from "../lib/app/navState.ts";
@@ -1271,6 +1273,43 @@ test("abbreviations are in the speech keyterms (full forms too)", () => {
   const terms = packKeyterms();
   for (const a of ["RSO", "TAH", "BSO", "salpingo-oophorectomy", "modified radical mastectomy"]) assert.ok(terms.includes(a), a);
   assert.ok(ABBREVIATIONS.some((a) => a.short === "RSO" && /salpingo-oophorectomy/.test(a.full)));
+});
+
+/* ------------------------------------------------------------------ */
+console.log("Speech-to-text section context and case keyterms");
+test("per-section context, falling back to the report note", () => {
+  assert.match(sttContextFor(histopathology, "macroscopy"), /Gross description/);
+  assert.match(sttContextFor(histopathology, "microscopy"), /Microscopy/);
+  assert.match(sttContextFor(histopathology, "clinical_details"), /Clinical details/);
+  assert.equal(sttContextFor(histopathology, null), histopathology.sttContext);
+  assert.equal(sttContextFor(histopathology, "unknown_section"), histopathology.sttContext);
+});
+test("distinctive words from a case's earlier sections, skipping filler", () => {
+  const w = textKeyterms(["Chronic sinusitis with polyposis.", "Polypoidal tissue received."]);
+  assert.ok(w.includes("sinusitis") && w.includes("polyposis") && w.includes("polypoidal"));
+  assert.ok(!w.includes("with") && !w.includes("received"), "stop words left out");
+});
+test("case keyterms are listened for ahead of the shared pack, within the limit", () => {
+  const terms = buildSttTerms({ templates: [], glossary: ["haemorrhage"] }, ["sinusitis", "polyposis"]);
+  assert.ok(terms.includes("sinusitis") && terms.includes("polyposis"));
+  assert.ok(terms.indexOf("sinusitis") < terms.indexOf("cassette"), "before the pack");
+  assert.ok(terms.length <= MAX_TERMS);
+});
+
+/* ------------------------------------------------------------------ */
+console.log("Section fit (quieter placement suggestions)");
+test("gross text fits Macroscopy, not Microscopy; microscopy findings the reverse", () => {
+  assert.equal(fitsSection("macroscopy", "3 grey-brown tissue fragments, aggregate measures 0.4 cm. Entire tissue is processed."), true);
+  assert.equal(fitsSection("microscopy", "3 grey-brown tissue fragments, aggregate measures 0.4 cm."), false);
+  assert.equal(fitsSection("microscopy", "Sections show a cyst lined by stratified squamous epithelium. No atypia."), true);
+  assert.equal(fitsSection("macroscopy", "Sections show a cyst lined by squamous epithelium."), false);
+});
+test("nature of specimen fits short specimen phrases; ambiguous text doesn't claim a fit", () => {
+  assert.equal(fitsSection("nature_of_specimen", "Excision biopsy, right third toe."), true);
+  assert.equal(fitsSection("clinical_details", "Swelling, 2 months."), false);
+  assert.equal(fitsSection("macroscopy", "a"), false);
+  assert.equal(isGrossMicroSwap("macroscopy", "microscopy"), true);
+  assert.equal(isGrossMicroSwap("macroscopy", "diagnosis"), false);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

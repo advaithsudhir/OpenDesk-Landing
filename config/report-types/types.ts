@@ -51,6 +51,8 @@ export type ReportType = {
   formattingRules: string[];
   /** A short note for speech-to-text providers that take one (AssemblyAI). */
   sttContext: string;
+  /** A short note per section, used when the doctor dictates into one section. */
+  sttSectionContext?: Record<string, string>;
   /** Known sound-alike mistakes, turned into suggestions by code. */
   commonMishearings: Mishearing[];
   /**
@@ -65,3 +67,9 @@ export const sectionKeys = (rt: ReportType) => [...rt.sections].sort((a, b) => a
 export const sectionLabel = (rt: ReportType, key: string) => rt.sections.find((s) => s.key === key)?.label ?? key;
 
 export const isBold = (rt: ReportType, key: string) => !!rt.sections.find((s) => s.key === key)?.bold;
+
+/** The speech-to-text note for a recording: the section's note when dictating into one, else the report note. */
+export const sttContextFor = (rt: ReportType, sectionKey: string | null): string => {
+  const perSection = sectionKey ? rt.sttSectionContext?.[sectionKey] : undefined;
+  return perSection ?? rt.sttContext;
+};

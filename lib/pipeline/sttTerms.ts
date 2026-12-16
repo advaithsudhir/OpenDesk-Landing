@@ -19,11 +19,15 @@ export const MAX_TERM_TOKENS = 450;
 /** A cautious token estimate for one term (real tokenizers usually use fewer). */
 export const estimateTokens = (term: string) => Math.ceil(term.length / 3) + 1;
 
-export function buildSttTerms(lab: {
-  templates: { trigger_phrases: string[]; body?: string; name?: string; section_key?: string; id?: string }[];
-  glossary: string[];
-  examples?: LabExample[];
-}): string[] {
+export function buildSttTerms(
+  lab: {
+    templates: { trigger_phrases: string[]; body?: string; name?: string; section_key?: string; id?: string }[];
+    glossary: string[];
+    examples?: LabExample[];
+  },
+  /** Words from this case's earlier sections, listened for ahead of the shared pack. */
+  priorWords: string[] = []
+): string[] {
   const templateWords = exampleWords(
     lab.examples ?? [],
     lab.templates
@@ -34,6 +38,7 @@ export function buildSttTerms(lab: {
     ...BIOPSY_TERMS,
     ...lab.glossary,
     ...lab.templates.flatMap((t) => t.trigger_phrases),
+    ...priorWords,
     ...templateWords,
     ...packKeyterms(),
   ];
