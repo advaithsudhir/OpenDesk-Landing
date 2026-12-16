@@ -44,8 +44,36 @@ export default function CasePreview() {
         },
       ],
     }),
-    sec("s4", "microscopy", "Sections show a cyst lined by stratified squamous epithelium with laminated keratin. No atypia."),
-    sec("s5", "diagnosis", "Epidermal inclusion cyst, right third toe."),
+    sec("s4", "microscopy", "Sections show a cyst lined by stratified squamous epithelium with laminated keratin. No atypia.", {
+      suggestions: [
+        {
+          id: "g2",
+          section_key: "microscopy",
+          start: 86,
+          end: 95,
+          current_text: "No atypia",
+          suggested_text: "No atypia seen",
+          kind: "term",
+          reason: "the lab usually writes \"No atypia seen\"",
+          confidence: "medium",
+        },
+      ],
+    }),
+    sec("s5", "diagnosis", "Sinoma, right third toe.", {
+      suggestions: [
+        {
+          id: "g3",
+          section_key: "diagnosis",
+          start: 0,
+          end: 6,
+          current_text: "Sinoma",
+          suggested_text: "Carcinoma",
+          kind: "possible_mishearing",
+          reason: "\"Sinoma\" is not a word; it sounds like \"carcinoma\"",
+          confidence: "medium",
+        },
+      ],
+    }),
   ];
   const queue = ["B997/26", "B996/26", "B995/26", "B994/26"].map((b, i) => ({
     id: i === 0 ? "c-test" : `c-${i}`,

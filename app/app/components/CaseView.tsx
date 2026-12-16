@@ -139,6 +139,31 @@ export default function CaseView({
     localStorage.setItem("od.suggTipSeen", "1");
     setTipSeen(true);
   };
+  // The sentence a suggestion is about, with the word marked.
+  const highlightSentence = (text: string, word: string) => {
+    const idx = word ? text.indexOf(word) : -1;
+    if (idx < 0) return <>{text.slice(0, 200)}</>;
+    const end = idx + word.length;
+    let start = text.lastIndexOf(".", idx);
+    start = start < 0 ? 0 : start + 1;
+    let stop = text.indexOf(".", end);
+    stop = stop < 0 ? text.length : stop + 1;
+    return (
+      <>
+        {text.slice(start, idx).trimStart()}
+        <mark className={styles.reviewMark}>{text.slice(idx, end)}</mark>
+        {text.slice(end, stop)}
+      </>
+    );
+  };
+  // Guided review: open the one-at-a-time sheet; remember how many there were.
+  const [reviewing, setReviewing] = useState(false);
+  const reviewTotal = useRef(0);
+  const startReview = () => {
+    reviewTotal.current = items.filter((i) => i.kind === "suggestion").length;
+    dismissTip();
+    setReviewing(true);
+  };
   const pendingFlash = useRef<string[] | null>(null);
   const lastChanged = useRef<SectionKey | null>(null);
   // Hold-to-talk.
@@ -171,7 +196,15 @@ export default function CaseView({
   const criticalCount = items.filter((i) => i.kind === "suggestion" && isCriticalSuggestion(i.suggestion)).length;
   const safe = items.filter((i): i is Extract<ReviewItem, { kind: "suggestion" }> => i.kind === "suggestion" && isSafe(i.suggestion, i.section));
   const current = items.find((i) => i.id === currentId) ?? null;
-  const sheetOpen = !!(recording || processing || versionsFor || helpOpen || approveAsk || correctedAsk);
+  // Guided review: suggestions one at a time, critical words first.
+  const reviewList = useMemo(
+    () =>
+      items
+        .filter((i): i is Extract<ReviewItem, { kind: "suggestion" }> => i.kind === "suggestion")
+        .sort((a, b) => Number(isCriticalSuggestion(b.suggestion)) - Number(isCriticalSuggestion(a.suggestion))),
+    [items]
+  );
+  const sheetOpen = !!(recording || processing || versionsFor || helpOpen || approveAsk || correctedAsk || reviewing);
 
   const fail = (err: unknown) =>
     setError(err instanceof ApiError ? err.message : "Couldn't reach the server. Check your connection and try again.");
@@ -459,7 +492,7 @@ export default function CaseView({
           `${res.critical} suggestion${res.critical === 1 ? " is" : "s are"} about an important word (like carcinoma or a margin). Please check ${res.critical === 1 ? "it" : "each one"} before approving.`
         );
         router.refresh();
-        setTimeout(() => goTo(items.find((i) => i.kind === "suggestion" && isCriticalSuggestion(i.suggestion)) ?? null), 150);
+        setTimeout(startReview, 150);
         return;
       }
       await sendOrAsk();
@@ -626,7 +659,7 @@ export default function CaseView({
                 )}
               </div>
               <div className={styles.reviewBannerActions}>
-                <button type="button" className={`${styles.button} ${styles.buttonSmall}`} onClick={() => goTo(items.find((i) => i.kind === "suggestion") ?? null)}>
+                <button type="button" className={`${styles.button} ${styles.buttonSmall}`} onClick={startReview}>
                   Start review
                 </button>
                 {safe.length > 0 && (
@@ -995,6 +1028,46 @@ export default function CaseView({
         </div>
       </div>
 
+      {reviewing && (
+        <div className={styles.reviewBackdrop} role="dialog" aria-modal="true" aria-label="Review suggestions">
+          <div className={styles.reviewSheet}>
+            {reviewList[0] ? (
+              <>
+                <div className={styles.reviewHead}>
+                  <span>
+                    {Math.max(1, reviewTotal.current - reviewList.length + 1)} of {Math.max(reviewTotal.current, reviewList.length)}
+                    {isCriticalSuggestion(reviewList[0].suggestion) ? " · important word" : ""}
+                  </span>
+                  <button type="button" className={styles.textButton} onClick={() => setReviewing(false)}>
+                    Close
+                  </button>
+                </div>
+                <div className={styles.sectionLabel}>{label(reviewList[0].section.section_key)}</div>
+                <p className={styles.reviewSentence}>
+                  {highlightSentence(byKey.get(reviewList[0].section.section_key)?.text ?? "", reviewList[0].suggestion.current_text)}
+                </p>
+                <SuggestionCard
+                  key={reviewList[0].suggestion.id}
+                  suggestion={reviewList[0].suggestion}
+                  reportType={rt}
+                  busy={busy === reviewList[0].suggestion.id}
+                  options={blankOptions[reviewList[0].suggestion.current_text] ?? []}
+                  onRespond={(s, action, text) => respond(reviewList[0].section, s, action, text)}
+                />
+              </>
+            ) : (
+              <div style={{ textAlign: "center", padding: "12px 0" }}>
+                <p style={{ fontSize: 18, fontWeight: 600, margin: 0 }}>All done ✓</p>
+                <p className={styles.muted} style={{ margin: "4px 0 16px" }}>Every suggestion reviewed.</p>
+                <button type="button" className={`${styles.button} ${styles.buttonBlock}`} onClick={() => setReviewing(false)}>
+                  Close
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {correctedAsk && (
         <div className={styles.backdrop} style={{ alignItems: "center" }}>
           <div className={styles.dialogCard} role="alertdialog" aria-modal="true" aria-labelledby="corrected-ask-title">
@@ -1043,7 +1116,7 @@ export default function CaseView({
               autoFocus
               onClick={() => {
                 setApproveAsk(false);
-                goTo(items.find((i) => i.kind === "suggestion") ?? null);
+                startReview();
               }}
             >
               Review{suggestionCount > 1 ? ` (1 of ${suggestionCount})` : ""}
