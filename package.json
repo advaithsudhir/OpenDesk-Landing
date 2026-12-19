@@ -20,6 +20,7 @@
     "test:upgrade": "tsx scripts/test-upgrade.mjs",
     "eval:export": "tsx --env-file=.env.local scripts/eval-export.mjs",
     "eval:analyze": "tsx scripts/eval-analyze.mjs",
+    "eval:lab": "tsx --env-file=.env.local scripts/eval-lab.mjs",
     "eval:delete": "node -e \"require('fs').rmSync('private-eval', { recursive: true, force: true }); console.log('private-eval/ deleted')\"",
     "scan:non-english": "tsx --env-file=.env.local scripts/scan-nonenglish.mjs",
     "seed:preferences": "tsx --env-file=.env.local scripts/seed-learned-preferences.mjs"

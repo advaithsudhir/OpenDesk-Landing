@@ -14,6 +14,7 @@ import {
   type ActionResult,
 } from "../settings/actions";
 import type { PrefKind } from "@/lib/pipeline/preferences";
+import AccuracyOverTime, { type WeekStat } from "./AccuracyOverTime";
 import { histopathology } from "@/config/report-types";
 import { formatWhen, SECTION_LABELS, SECTION_ORDER } from "@/lib/app/format";
 import HoldKeySetting from "./HoldKeySetting";
@@ -34,6 +35,7 @@ export default function SettingsScreen({
   email,
   learned,
   preferences,
+  weeklyStats,
 }: {
   lab: {
     name: string;
@@ -52,6 +54,8 @@ export default function SettingsScreen({
   learned: Record<string, string>;
   /** Learned preferences: candidates to decide on, and the rules already set. */
   preferences: { candidates: PrefCandidate[]; rules: PrefRule[] };
+  /** Per-week dictation quality (counts only). */
+  weeklyStats: WeekStat[];
   email: string | null;
 }) {
   const [pending, startTransition] = useTransition();
@@ -329,6 +333,15 @@ export default function SettingsScreen({
           </p>
         </>
       )}
+
+      <h2 className={styles.groupLabel}>Accuracy over time</h2>
+      <div className={styles.group} style={{ padding: "8px 12px" }}>
+        <AccuracyOverTime rows={weeklyStats} />
+      </div>
+      <p className={styles.groupFooter}>
+        By week: how often the report was approved exactly as dictated, typed edits and re-recordings per case, and how
+        suggestions were handled. Counts only — no report text leaves the lab.
+      </p>
 
       <h2 className={styles.groupLabel}>Section heading words</h2>
       <form

@@ -183,6 +183,13 @@ await test("learned preferences: doctors set them, staff can't, and labs stay se
   await as(id.docA, "select public.delete_learned_pref($1)", [prefId]);
   assert.equal((await as(id.docA, "select 1 from public.learned_preferences where id = $1", [prefId])).length, 0, "doctor can delete their own");
 });
+await test("weekly stats: a member and staff can read a lab's counts; an outsider can't", async () => {
+  const rows = await as(id.docA, "select * from public.lab_weekly_stats($1, 12)", [id.labA]);
+  assert.ok(Array.isArray(rows) && rows.length >= 1, "returns a weekly series");
+  assert.ok(rows.every((r) => Number(r.cases) >= 0 && Number(r.sections_unchanged) >= 0), "counts are non-negative");
+  // A doctor from another lab can't.
+  assert.ok(await refused(id.docB, "select * from public.lab_weekly_stats($1, 12)", [id.labA]));
+});
 await test("can't approve another lab's case", async () => {
   assert.ok(await refused(id.docA, "select public.approve_case($1, null, null, '{}'::jsonb, '[]'::jsonb)", [id.caseB]));
 });
@@ -366,6 +373,10 @@ await test("staff with two-step login see counts, dates and usage — and no rep
   const detail = (await as(opStaff, "select public.internal_lab_detail($1) as d", [id.labA], STAFF))[0].d;
   assert.ok(detail.members.length >= 2 && detail.checklist && "first_email" in detail.checklist);
   assert.doesNotMatch(JSON.stringify(detail), /Made-up text|Corrected text|Made-up diagnosis/, "no report text anywhere");
+  // Accuracy-over-time counts for the internal console: staff may read them.
+  const weekly = await as(opStaff, "select * from public.lab_weekly_stats($1, 12)", [id.labA], STAFF);
+  assert.ok(weekly.length >= 1, "staff get the weekly series");
+  assert.doesNotMatch(JSON.stringify(weekly), /Made-up text|Corrected text|Made-up diagnosis/, "weekly stats carry no report text");
 });
 await test("staff can't read report text, history or examples directly (they're not lab members)", async () => {
   for (const t of ["cases", "case_sections", "section_history", "unplaced_text", "lab_examples", "lab_edits", "email_log", "suggestion_feedback"]) {

@@ -25,6 +25,7 @@ import { checkDemoRequest, demoRequestEmail, DEMO_REQUEST_TO, RateLimiter } from
 import { fitsSection, isGrossMicroSwap } from "../lib/pipeline/sectionFit.ts";
 import { isSafePreference, classifyPreference, candidatePreferences, applyLabPreferences, suggestPreferences } from "../lib/pipeline/preferences.ts";
 import { wordAlternatives } from "../lib/app/wordAlternatives.ts";
+import { scoreSection, scoreLab } from "../lib/eval/rerunScore.ts";
 import { textKeyterms } from "../lib/pipeline/labLearning.ts";
 import { hasCriticalTerm, isCriticalSuggestion } from "../lib/pipeline/criticalTerms.ts";
 import { keepAllAsSaid } from "../lib/pipeline/suggestionService.ts";
@@ -1383,6 +1384,38 @@ test("past fixes come first, then close vocabulary; the word itself is never off
 test("capitalisation of the tapped word is copied onto suggestions", () => {
   const alts = wordAlternatives("Cassete", { vocabulary: ["cassette"], pastCorrections: [] });
   assert.equal(alts[0], "Cassette");
+});
+
+/* ------------------------------------------------------------------ */
+console.log("eval:lab scoring (current pipeline vs final text)");
+test("status: unchanged, format-only and edited", () => {
+  assert.equal(scoreSection("m", "received a nodule", "Received a nodule.", "Received a nodule.").status, "unchanged");
+  assert.equal(scoreSection("m", "received a nodule", "Received a nodule", "Received a nodule.").status, "format only");
+  assert.equal(scoreSection("m", "received a nodule", "Received a nodule.", "Received a cyst.").status, "edited");
+});
+test("words changed are counted", () => {
+  assert.equal(scoreSection("m", "x", "a grey white nodule", "a grey-brown nodule").wordsChanged, 2);
+});
+test("serious errors: negation, side, number and invented text", () => {
+  assert.equal(scoreSection("d", "no atypia seen", "No atypia seen.", "Atypia seen.").serious[0]?.kind, "negation");
+  assert.equal(scoreSection("m", "left breast", "Left breast.", "Right breast.").serious[0]?.kind, "laterality");
+  assert.equal(scoreSection("m", "one point two cm", "1.2 cm", "2.1 cm").serious[0]?.kind, "number");
+  const inv = scoreSection("m", "entire tissue", "Entire tissue processed in cassette.", "Entire tissue.");
+  assert.equal(inv.serious[0]?.kind, "invented");
+});
+test("a number written differently (2 vs 2.0, same value) is not serious", () => {
+  assert.equal(scoreSection("m", "two point five by two cm", "2.5 x 2 cm", "2.5 × 2.0 cm").serious.length, 0);
+});
+test("scoreLab aggregates sections, cases, words and serious counts", () => {
+  const s = scoreLab([
+    { caseId: "case-01", sections: [scoreSection("m", "left breast", "Left breast.", "Right breast."), scoreSection("d", "x", "Benign.", "Benign.")] },
+    { caseId: "case-02", sections: [scoreSection("m", "x", "A nodule.", "A cyst.")] },
+  ]);
+  assert.equal(s.cases, 2);
+  assert.equal(s.sections, 3);
+  assert.equal(s.unchanged, 1);
+  assert.equal(s.serious.length, 1);
+  assert.equal(s.seriousByKind.laterality, 1);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

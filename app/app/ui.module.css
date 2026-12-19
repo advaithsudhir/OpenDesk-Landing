@@ -539,6 +539,36 @@ button.row {
   color: #c7c7cc;
 }
 
+/* Accuracy-over-time table (counts only). */
+.statsScroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.statsTable {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 14px;
+  white-space: nowrap;
+}
+.statsTable th,
+.statsTable td {
+  padding: 8px 10px;
+  text-align: right;
+  border-bottom: 1px solid var(--separator, #e5e5ea);
+}
+.statsTable thead th {
+  color: var(--secondary, #6b7280);
+  font-weight: 600;
+  font-size: 12px;
+}
+.statsTable th[scope="row"] {
+  text-align: left;
+  font-weight: 600;
+}
+.statsTable thead th:first-child {
+  text-align: left;
+}
+
 /* Tap-to-correct: every plain word is a quiet inline button. */
 .word {
   display: inline;

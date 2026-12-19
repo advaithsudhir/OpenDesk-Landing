@@ -2,6 +2,7 @@ import { canEditContent, getAppContext } from "@/lib/app/context";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { aggregateEditRules } from "@/lib/pipeline/labLearning";
 import { candidatePreferences, type PrefKind } from "@/lib/pipeline/preferences";
+import type { WeekStat } from "../components/AccuracyOverTime";
 import NoLab from "../components/NoLab";
 import SettingsScreen from "../components/SettingsScreen";
 
@@ -50,6 +51,9 @@ export default async function SettingsPage() {
   ];
   const approved = stored.filter((p) => p.status === "approved");
   const off = stored.filter((p) => p.status === "off");
+
+  // Accuracy over time (counts only; the function allows members and staff).
+  const { data: weekly } = await supabase.rpc("lab_weekly_stats", { p_lab_id: lab.id, p_weeks: 12 });
 
   // "*": works before and after the onboarding migration (invites, deactivation).
   const { data: memberRows } = await supabase.from("lab_members").select("*").eq("lab_id", lab.id).order("full_name");
@@ -134,6 +138,7 @@ export default async function SettingsPage() {
             status: p.status as "approved" | "off",
           })),
         }}
+        weeklyStats={(weekly ?? []) as WeekStat[]}
       />
     </>
   );

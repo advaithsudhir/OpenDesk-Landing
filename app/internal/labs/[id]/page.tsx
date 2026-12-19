@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { requireStaff } from "@/lib/internal/staff";
 import styles from "../../internal.module.css";
 import { StatusBadge, when } from "../../ui";
+import AccuracyOverTime, { type WeekStat } from "../../../app/components/AccuracyOverTime";
 import LabControls from "./LabControls";
 import MemberControls from "./MemberControls";
 
@@ -56,6 +57,8 @@ export default async function InternalLabPage({ params }: { params: Promise<{ id
   if (error || !data) notFound();
   const d = data as Detail;
   const l = d.lab;
+  // Accuracy over time (counts only; staff are allowed by lab_weekly_stats).
+  const { data: weekly } = await supabase.rpc("lab_weekly_stats", { p_lab_id: id, p_weeks: 12 });
 
   return (
     <>
@@ -153,6 +156,17 @@ export default async function InternalLabPage({ params }: { params: Promise<{ id
           )}
         </section>
       </div>
+
+      <section className={styles.panel} aria-labelledby="accuracy" style={{ marginTop: 16 }}>
+        <h2 id="accuracy" className={styles.h2} style={{ marginTop: 0 }}>
+          Accuracy over time
+        </h2>
+        <p className={styles.small} style={{ marginTop: 0 }}>
+          Counts only — no report text. By week: approved cases, how often the report was approved exactly as dictated,
+          typed edits and re-recordings per case, and suggestions accepted / kept / ignored.
+        </p>
+        <AccuracyOverTime rows={(weekly ?? []) as WeekStat[]} />
+      </section>
     </>
   );
 }
