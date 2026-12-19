@@ -2,6 +2,8 @@ import { notFound } from "next/navigation";
 import { loadCaseRows } from "@/lib/app/cases";
 import { canEditContent, getAppContext } from "@/lib/app/context";
 import { getReportType, sectionKeys } from "@/config/report-types";
+import { ABBREVIATIONS, packKeyterms, referenceVocabulary } from "@/config/knowledge/histopathology";
+import type { CorrectionData } from "@/lib/app/wordAlternatives";
 import type { Suggestion } from "@/lib/pipeline/suggestions";
 import CaseView, { type CaseSection, type UnplacedItem } from "../../components/CaseView";
 import NoLab from "../../components/NoLab";
@@ -68,6 +70,7 @@ export default async function CasePage({ params }: { params: Promise<{ id: strin
       suggestions: (s!.suggestions ?? []) as Suggestion[],
       issues: (s!.check_issues ?? []) as CaseSection["issues"],
       needs_review: !!s!.needs_review,
+      auto_changes: (s!.auto_changes ?? []) as CaseSection["auto_changes"],
       last_edited_by: s!.last_edited_by,
       last_edited_at: s!.last_edited_at,
     }));
@@ -87,8 +90,46 @@ export default async function CasePage({ params }: { params: Promise<{ id: strin
     [...counts].map(([blank, m]) => [blank, [...m].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([v]) => v)])
   );
 
+  // Tap-to-correct: likely replacements come from the glossary, the
+  // knowledge pack's vocabulary, and the lab's own accepted corrections.
+  const vref = referenceVocabulary();
+  const vocabulary = [
+    ...new Set(
+      [
+        ...lab.glossary,
+        ...packKeyterms(),
+        ...vref.specimenTypes,
+        ...vref.sites,
+        ...vref.grossing,
+        ...vref.microscopy,
+        ...vref.diagnoses,
+        ...ABBREVIATIONS.flatMap((a) => [a.short, a.full]),
+      ].map((w) => w.toLowerCase())
+    ),
+  ];
+  const { data: correctionRows } = await supabase
+    .from("suggestion_feedback")
+    .select("heard_text, final_text")
+    .eq("lab_id", lab.id)
+    .eq("accepted", true)
+    .in("kind", ["term", "possible_mishearing"])
+    .order("created_at", { ascending: false })
+    .limit(200);
+  const seenCorr = new Set<string>();
+  const pastCorrections: { from: string; to: string }[] = [];
+  for (const r of correctionRows ?? []) {
+    const from = String(r.heard_text ?? "").trim();
+    const to = String(r.final_text ?? "").trim();
+    const k = `${from.toLowerCase()}→${to.toLowerCase()}`;
+    if (!from || !to || from.toLowerCase() === to.toLowerCase() || seenCorr.has(k)) continue;
+    seenCorr.add(k);
+    pastCorrections.push({ from, to });
+  }
+  const correctionData: CorrectionData = { vocabulary, pastCorrections };
+
   return (
     <CaseView
+      correctionData={correctionData}
       caseInfo={caseRes.data}
       backupRecordings={backupRes.error ? 0 : backupRes.count ?? 0}
       lastSend={lastSend}

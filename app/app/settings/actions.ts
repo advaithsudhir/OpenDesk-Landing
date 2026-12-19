@@ -6,6 +6,7 @@
 
 import { revalidatePath } from "next/cache";
 import { canEditContent, getAppContext } from "@/lib/app/context";
+import { isSafePreference, type PrefKind } from "@/lib/pipeline/preferences";
 
 export type ActionResult = { error: string | null };
 
@@ -113,6 +114,52 @@ export async function removeGlossaryTerm(term: string): Promise<ActionResult> {
     if (error) console.error("glossary learning: marking removal failed", { code: error.code });
   }
   return result;
+}
+
+// --- Learned preferences (approvable lab rules) ---------------------------
+
+/**
+ * Approves, turns off or declines a learned preference. `auto` is clamped
+ * to what's safe here as well as in the pipeline: a rule that touches a
+ * number, negation, side, critical word or diagnosis is only ever a
+ * suggestion, never automatic. Doctors and admins only (the RPC re-checks).
+ */
+export async function setLearnedPref(input: {
+  from: string;
+  to: string;
+  kind: PrefKind;
+  status: "approved" | "off" | "declined";
+}): Promise<ActionResult> {
+  const { supabase, lab, role } = await getAppContext();
+  if (!lab) return { error: "You're not part of a lab." };
+  if (!canEditContent(role)) return { error: "Only doctors and admins can change learned preferences." };
+  const from = input.from.trim();
+  const to = input.to.trim();
+  if (!from || !to) return { error: "A preference needs both the old and the new wording." };
+  // Approved rules may be automatic only when safe; off/declined are never automatic.
+  const auto = input.status === "approved" && isSafePreference(from, to);
+  const { error } = await supabase.rpc("set_learned_pref", {
+    p_lab_id: lab.id,
+    p_report_type: "histopathology",
+    p_from: from,
+    p_to: to,
+    p_kind: input.kind,
+    p_auto: auto,
+    p_status: input.status,
+  });
+  if (error && (error.code === "PGRST202" || error.code === "42883")) {
+    return { error: "Learned preferences aren't set up yet: run migration 20261216000000_learned_preferences.sql." };
+  }
+  return error ? { error: "That couldn't be saved." } : ok();
+}
+
+/** Removes a learned preference entirely. Doctors and admins only. */
+export async function deleteLearnedPref(id: string): Promise<ActionResult> {
+  const { supabase, lab, role } = await getAppContext();
+  if (!lab) return { error: "You're not part of a lab." };
+  if (!canEditContent(role)) return { error: "Only doctors and admins can change learned preferences." };
+  const { error } = await supabase.rpc("delete_learned_pref", { p_id: id });
+  return error ? { error: "That couldn't be removed." } : ok();
 }
 
 /** Lets OpenDesk support see this lab's cases for 24 hours (lab admins only; the database checks). */

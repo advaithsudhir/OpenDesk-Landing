@@ -526,6 +526,81 @@ button.row {
   font-size: 15px;
 }
 
+/* A quieter, secondary button (e.g. "No" next to "Yes"). */
+.buttonQuiet {
+  background: var(--fill, #f2f2f7);
+  color: var(--accent);
+}
+.app .buttonQuiet {
+  color: var(--accent);
+}
+.buttonQuiet:disabled {
+  background: #f2f2f7;
+  color: #c7c7cc;
+}
+
+/* Tap-to-correct: every plain word is a quiet inline button. */
+.word {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 3px;
+  -webkit-tap-highlight-color: transparent;
+}
+.word:hover,
+.word:focus-visible {
+  background: var(--fill, #eef1ff);
+  outline: none;
+}
+
+/* The row of likely replacements in the correction box. */
+.correctOptions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 4px 0 14px;
+}
+
+/* "Lab preference applied" note under a section, with one-tap undo. */
+.prefApplied {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 2px 0 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--fill, #f2f2f7);
+  color: var(--secondary, #6b7280);
+  font-size: 14px;
+}
+
+/* A learned-preference candidate card in Settings. */
+.prefCard {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--separator, #e5e5ea);
+}
+.prefCard:last-child {
+  border-bottom: 0;
+}
+.prefText {
+  margin: 0 0 2px;
+  font-size: 17px;
+}
+.prefActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
 .textButton {
   display: inline-flex;
   align-items: center;

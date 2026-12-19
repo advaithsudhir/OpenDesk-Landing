@@ -13,6 +13,7 @@ import type { CaseRow } from "@/lib/app/cases";
 import { formatWhen, STATUS_LABELS } from "@/lib/app/format";
 import { isTyping, keyLabel, useHoldToTalk } from "@/lib/app/holdToTalk";
 import { locate, type Suggestion } from "@/lib/pipeline/suggestions";
+import { wordAlternatives, type CorrectionData } from "@/lib/app/wordAlternatives";
 import styles from "../ui.module.css";
 import CaseQueue, { QUEUE_SEARCH_ID } from "./CaseQueue";
 import { ChevronLeft, MicIcon } from "./Icons";
@@ -37,6 +38,8 @@ export type CaseSection = {
   suggestions: Suggestion[];
   issues: { source: string; type: string; message: string; detail?: string[] }[];
   needs_review: boolean;
+  /** Automatic changes made on dictation, e.g. an applied lab preference. */
+  auto_changes: { from: string; to: string; type: string }[];
   last_edited_by: string | null;
   last_edited_at: string | null;
 };
@@ -94,6 +97,7 @@ export default function CaseView({
   queue,
   labName,
   blankOptions,
+  correctionData,
   backupRecordings = 0,
   lastSend = null,
 }: {
@@ -108,6 +112,8 @@ export default function CaseView({
   labName: string;
   /** Values this lab typed before for each template blank, e.g. { "[serosa]": ["smooth", "congested"] }. */
   blankOptions: Record<string, string[]>;
+  /** For tap-to-correct: likely replacements for any tapped word. */
+  correctionData: CorrectionData;
   /** Recordings on this case transcribed by the backup speech-to-text. */
   backupRecordings?: number;
   /** The latest email of this report (email_log), if it was sent. */
@@ -131,6 +137,8 @@ export default function CaseView({
   const [helpOpen, setHelpOpen] = useState(false);
   const [approveAsk, setApproveAsk] = useState(false);
   const [correctedAsk, setCorrectedAsk] = useState(false);
+  // Tap-to-correct: the word/phrase the doctor tapped or selected, and where.
+  const [correcting, setCorrecting] = useState<{ sectionId: string; sectionKey: SectionKey; start: number; end: number; text: string } | null>(null);
   const [flash, setFlash] = useState<Set<string>>(new Set());
   // One-time tip the first time suggestions appear (this device).
   const [tipSeen, setTipSeen] = useState(true);
@@ -204,7 +212,7 @@ export default function CaseView({
         .sort((a, b) => Number(isCriticalSuggestion(b.suggestion)) - Number(isCriticalSuggestion(a.suggestion))),
     [items]
   );
-  const sheetOpen = !!(recording || processing || versionsFor || helpOpen || approveAsk || correctedAsk || reviewing);
+  const sheetOpen = !!(recording || processing || versionsFor || helpOpen || approveAsk || correctedAsk || reviewing || correcting);
 
   const fail = (err: unknown) =>
     setError(err instanceof ApiError ? err.message : "Couldn't reach the server. Check your connection and try again.");
@@ -289,12 +297,65 @@ export default function CaseView({
     setCurrentId(null);
   };
 
+  // Tap-to-correct: open the little box for a word/phrase (never while the
+  // report is sent, or while the section is open in the full editor).
+  const openCorrect = (s: CaseSection, start: number, end: number, word: string) => {
+    if (caseInfo.status === "sent" || editing === s.section_key) return;
+    setCurrentId(null);
+    setCorrecting({ sectionId: s.id, sectionKey: s.section_key, start, end, text: word });
+  };
+
+  // Save a correction: replace the tapped span, record it as learning, and
+  // re-run the code checks (the API does both).
+  const saveCorrection = async (replacement: string) => {
+    const c = correcting;
+    if (!c) return;
+    const s = byKey.get(c.sectionKey);
+    const to = replacement.trim();
+    if (!s || !to || to === c.text || s.text.slice(c.start, c.end) !== c.text) {
+      setCorrecting(null);
+      return;
+    }
+    const newText = s.text.slice(0, c.start) + to + s.text.slice(c.end);
+    setBusy(`correct-${c.sectionId}`);
+    setError(null);
+    try {
+      await sendJson(`/api/sections/${c.sectionId}`, "PATCH", { text: newText, correction: { from: c.text, to } });
+      setCorrecting(null);
+      lastChanged.current = c.sectionKey;
+      router.refresh();
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const saveEdit = async (s: CaseSection) => {
     setBusy(`edit-${s.id}`);
     setError(null);
     try {
       await sendJson(`/api/sections/${s.id}`, "PATCH", { text: editText });
       setEditing(null);
+      lastChanged.current = s.section_key;
+      router.refresh();
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // One-tap undo of an applied lab preference: put the original wording back
+  // (the note then disappears, because the preferred wording is gone).
+  const undoPref = async (s: CaseSection, change: { from: string; to: string }) => {
+    const at = s.text.toLowerCase().indexOf(change.to.toLowerCase());
+    if (at < 0) return;
+    const reverted = s.text.slice(0, at) + change.from + s.text.slice(at + change.to.length);
+    setBusy(`pref-${s.id}`);
+    setError(null);
+    try {
+      await sendJson(`/api/sections/${s.id}`, "PATCH", { text: reverted });
       lastChanged.current = s.section_key;
       router.refresh();
     } catch (err) {
@@ -521,8 +582,8 @@ export default function CaseView({
 
   /* ---------- Keyboard shortcuts ---------- */
 
-  const handlers = useRef({ goTo, respond, undo, approve, items, current, byKey, editing, editText });
-  handlers.current = { goTo, respond, undo, approve, items, current, byKey, editing, editText };
+  const handlers = useRef({ goTo, respond, undo, approve, items, current, byKey, editing, editText, openCorrect });
+  handlers.current = { goTo, respond, undo, approve, items, current, byKey, editing, editText, openCorrect };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -574,6 +635,20 @@ export default function CaseView({
       } else if (e.key === "Escape" && h.current?.kind === "suggestion") {
         e.preventDefault();
         void h.respond(h.current.section, h.current.suggestion, "reject");
+      } else if (e.key === "e" || e.key === "E") {
+        // Select a word or phrase in a section, press E to correct it.
+        const sel = window.getSelection();
+        const selText = sel?.toString().trim();
+        if (!selText || selText.length > 200) return;
+        const node = sel!.anchorNode;
+        const el = (node?.nodeType === 1 ? (node as Element) : node?.parentElement)?.closest('[id^="section-"]');
+        const key = el?.id.replace(/^section-/, "");
+        const s = key ? h.byKey.get(key) : null;
+        if (!s) return;
+        const at = s.text.indexOf(selText);
+        if (at < 0 || s.text.indexOf(selText, at + 1) >= 0) return; // not found, or not unique
+        e.preventDefault();
+        h.openCorrect(s, at, at + selText.length, selText);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -879,6 +954,27 @@ export default function CaseView({
                             </div>
                           )}
 
+                          {!isSent &&
+                            !isEditing &&
+                            s.auto_changes
+                              .filter((c) => c.type === "lab_preference" && s.text.toLowerCase().includes(c.to.toLowerCase()))
+                              .map((c, n) => (
+                                <div key={`pref-${n}`} className={styles.prefApplied} role="note">
+                                  <span>
+                                    Lab preference applied: “{c.from}” → “{c.to}”.
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className={styles.textButton}
+                                    style={{ fontSize: 14, minHeight: 32 }}
+                                    disabled={busy === `pref-${s.id}`}
+                                    onClick={() => undoPref(s, c)}
+                                  >
+                                    Undo
+                                  </button>
+                                </div>
+                              ))}
+
                           {isEditing ? (
                             <div>
                               <label htmlFor={`edit-${key}`} className={styles.srOnly}>
@@ -914,6 +1010,7 @@ export default function CaseView({
                               currentId={currentId}
                               onSelect={(id) => setCurrentId(currentId === id ? null : id)}
                               onEdit={() => startEdit(s)}
+                              onCorrect={(start, end, word) => openCorrect(s, start, end, word)}
                               renderCard={(g) => suggestionCard({ kind: "suggestion", id: g.id, section: s, suggestion: g })}
                               onDismissStale={(g) => respond(s, g, "reject")}
                               busyId={busy}
@@ -1027,6 +1124,16 @@ export default function CaseView({
           </button>
         </div>
       </div>
+
+      {correcting && (
+        <CorrectionBox
+          word={correcting.text}
+          alternatives={wordAlternatives(correcting.text, correctionData)}
+          busy={busy === `correct-${correcting.sectionId}`}
+          onSave={saveCorrection}
+          onClose={() => setCorrecting(null)}
+        />
+      )}
 
       {reviewing && (
         <div className={styles.reviewBackdrop} role="dialog" aria-modal="true" aria-label="Review suggestions">
@@ -1188,6 +1295,7 @@ function SectionText({
   currentId,
   onSelect,
   onEdit,
+  onCorrect,
   renderCard,
   onDismissStale,
   busyId,
@@ -1197,6 +1305,8 @@ function SectionText({
   currentId: string | null;
   onSelect: (id: string) => void;
   onEdit: () => void;
+  /** Tap-to-correct: the span (in the section text) the doctor tapped or selected. */
+  onCorrect: (start: number, end: number, text: string) => void;
   renderCard: (s: Suggestion) => React.ReactNode;
   onDismissStale: (s: Suggestion) => void;
   busyId: string | null;
@@ -1229,10 +1339,42 @@ function SectionText({
   });
   marks.sort((a, b) => a.start - b.start);
 
+  // Plain text (between suggestions) becomes individually tappable words, so
+  // the doctor can correct any word, not only underlined ones.
+  const renderPlain = (from: number, to: number): React.ReactNode[] => {
+    const slice = text.slice(from, to);
+    const nodes: React.ReactNode[] = [];
+    const wordRe = /[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu;
+    let last = 0;
+    for (const m of slice.matchAll(wordRe)) {
+      const at = m.index!;
+      if (at > last) nodes.push(<Fragment key={`g${from + last}`}>{slice.slice(last, at)}</Fragment>);
+      const wStart = from + at;
+      const wEnd = wStart + m[0].length;
+      nodes.push(
+        <button
+          key={`w${wStart}`}
+          type="button"
+          className={styles.word}
+          aria-label={`Correct “${m[0]}”`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onCorrect(wStart, wEnd, m[0]);
+          }}
+        >
+          {m[0]}
+        </button>
+      );
+      last = at + m[0].length;
+    }
+    if (last < slice.length) nodes.push(<Fragment key={`g${from + last}`}>{slice.slice(last)}</Fragment>);
+    return nodes;
+  };
+
   const parts: React.ReactNode[] = [];
   let pos = 0;
   for (const m of marks) {
-    if (m.start > pos) parts.push(<Fragment key={`t${pos}`}>{text.slice(pos, m.start)}</Fragment>);
+    if (m.start > pos) parts.push(...renderPlain(pos, m.start));
     parts.push(
       <button
         key={m.id}
@@ -1252,16 +1394,14 @@ function SectionText({
     );
     pos = m.end;
   }
-  if (pos < text.length) parts.push(<Fragment key={`t${pos}`}>{text.slice(pos)}</Fragment>);
+  if (pos < text.length) parts.push(...renderPlain(pos, text.length));
 
   const open = marks.find((m) => m.id === currentId);
 
   return (
     <>
-      {/* Tapping the text opens the editor; the Edit button does the same for keyboards. */}
-      <p className={className} onClick={onEdit}>
-        {parts}
-      </p>
+      {/* Tap a word to correct it; the Edit button opens the whole section. */}
+      <p className={className}>{parts}</p>
       <div id={`sugg-${section_key}`} aria-live="polite">
         {open?.suggestion && renderCard(open.suggestion)}
         {open?.flag && (
@@ -1279,6 +1419,86 @@ function SectionText({
         </div>
       ))}
     </>
+  );
+}
+
+/** The little box for correcting a tapped word: likely options and a type box. */
+function CorrectionBox({
+  word,
+  alternatives,
+  busy,
+  onSave,
+  onClose,
+}: {
+  word: string;
+  alternatives: string[];
+  busy: boolean;
+  onSave: (text: string) => void;
+  onClose: () => void;
+}) {
+  const [value, setValue] = useState(word);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div className={styles.reviewBackdrop} role="dialog" aria-modal="true" aria-label={`Correct ${word}`} onClick={onClose}>
+      <div className={styles.reviewSheet} onClick={(e) => e.stopPropagation()}>
+        <div className={styles.reviewHead}>
+          <span>
+            Correct “<b>{word}</b>”
+          </span>
+          <button type="button" className={styles.textButton} onClick={onClose}>
+            Close
+          </button>
+        </div>
+        {alternatives.length > 0 && (
+          <div className={styles.correctOptions}>
+            {alternatives.map((a) => (
+              <button key={a} type="button" className={`${styles.button} ${styles.buttonSmall} ${styles.buttonQuiet}`} disabled={busy} onClick={() => onSave(a)}>
+                {a}
+              </button>
+            ))}
+          </div>
+        )}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            onSave(value);
+          }}
+        >
+          <label htmlFor="correct-input" className={styles.srOnly}>
+            Corrected word or phrase
+          </label>
+          <input
+            id="correct-input"
+            className={styles.fieldBlockInput}
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            autoFocus
+            onFocus={(e) => e.target.select()}
+            autoCapitalize="off"
+            autoCorrect="off"
+            disabled={busy}
+          />
+          <div className={styles.editActions} style={{ marginTop: 12 }}>
+            <button type="button" className={styles.textButton} onClick={onClose} disabled={busy}>
+              Cancel
+            </button>
+            <button type="submit" className={`${styles.button} ${styles.buttonSmall}`} disabled={busy || !value.trim() || value.trim() === word}>
+              {busy ? "Saving…" : "Save"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
   );
 }
 

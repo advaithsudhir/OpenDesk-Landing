@@ -30,6 +30,7 @@ import {
 import { detectSpecimen } from "../../config/knowledge/histopathology";
 import { findMishearings, formatExamples, pickExamples } from "./labLearning";
 import { fitsSection, isGrossMicroSwap } from "./sectionFit";
+import { applyLabPreferences, suggestPreferences, type AppliedPreference } from "./preferences";
 import { segmentTranscript, withoutHint, type Segment } from "./segment";
 import { newSuggestionId, rebase, type Suggestion } from "./suggestions";
 import { CHECKER_SYSTEM, CLEANER_SYSTEM, SEGMENTER_SYSTEM } from "./systemPrompts";
@@ -45,6 +46,19 @@ import {
   type UnassignedItem,
   type UsageRecord,
 } from "./types";
+
+/** One row per distinct rule (from→to), however many times it fired. */
+function dedupeApplied(applied: AppliedPreference[]): AppliedPreference[] {
+  const seen = new Set<string>();
+  const out: AppliedPreference[] = [];
+  for (const a of applied) {
+    const k = `${a.from.toLowerCase()}→${a.to.toLowerCase()}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(a);
+  }
+  return out;
+}
 
 export type PipelineInput = {
   transcript: string;
@@ -430,6 +444,11 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
     const base = mode === "append" ? existing(key).trim() : "";
     let text = base;
     const spans = new Map<string, { start: number; end: number; text: string }>();
+    // Approved lab rules, applied to the newly dictated text only (never to
+    // text already saved). applyLabPreferences re-checks each rule's safety,
+    // so a rule that touches a number, negation, side or critical word is
+    // skipped here even if it was somehow stored as automatic.
+    const prefApplied: AppliedPreference[] = [];
     for (const p of list) {
       let piece = cleanedById.get(p.id);
       if (piece === undefined) {
@@ -438,6 +457,9 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
       }
       piece = stripOwnLabel(piece.trim(), key);
       if (!piece) continue;
+      const pref = applyLabPreferences(piece, lab.preferences ?? []);
+      piece = pref.text;
+      prefApplied.push(...pref.applied);
       const sep = text && !text.endsWith("\n") ? " " : "";
       const start = text.length + sep.length;
       text = text + sep + piece;
@@ -529,6 +551,22 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
         confidence: "medium",
       });
     }
+    // Lab rules that aren't safe to apply automatically (numbers, negations,
+    // sides, critical words) are only ever offered as suggestions.
+    for (const m of suggestPreferences(text, lab.preferences ?? [], base.length)) {
+      if (suggestions.some((o) => m.start < o.end && m.end > o.start)) continue;
+      suggestions.push({
+        id: newSuggestionId(),
+        section_key: key,
+        start: m.start,
+        end: m.end,
+        current_text: m.current_text,
+        suggested_text: m.suggested_text,
+        kind: "term",
+        reason: m.reason,
+        confidence: "medium",
+      });
+    }
     for (const m of text.slice(base.length).matchAll(/\[([^\[\]]+)\]/g)) {
       const start = base.length + m.index!;
       suggestions.push({
@@ -558,7 +596,11 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
       text,
       check_source: joinText(mode === "append" ? previousSource : "", rawNew),
       suggestions: suggestions.sort((a, b) => a.start - b.start),
-      auto_changes: (reply?.changes ?? []).map((c): AutoChange => ({ from: c.from, to: c.to, type: c.type })),
+      auto_changes: [
+        ...(reply?.changes ?? []).map((c): AutoChange => ({ from: c.from, to: c.to, type: c.type })),
+        // One "Lab preference applied" row per distinct rule that fired.
+        ...dedupeApplied(prefApplied).map((a): AutoChange => ({ from: a.from, to: a.to, type: "lab_preference" })),
+      ],
       ai_flags: [],
       check_issues: [],
       needs_review: false,

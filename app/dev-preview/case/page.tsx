@@ -19,6 +19,7 @@ const sec = (id: string, key: CaseSection["section_key"], text: string, extra: P
   suggestions: [],
   issues: [],
   needs_review: false,
+  auto_changes: [],
   last_edited_by: "u-test",
   last_edited_at: now,
   ...extra,
@@ -100,6 +101,7 @@ export default function CasePreview() {
         queue={queue}
         labName="Made-up Test Lab"
         blankOptions={{}}
+        correctionData={{ vocabulary: ["carcinoma", "cassettes", "serosa"], pastCorrections: [] }}
       />
     </div>
   );

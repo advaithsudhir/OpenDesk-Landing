@@ -4,13 +4,16 @@ import { useState, useTransition } from "react";
 import { logout } from "../actions";
 import {
   addGlossaryTerm,
+  deleteLearnedPref,
   removeGlossaryTerm,
   setHeadingWords,
+  setLearnedPref,
   setMatchDecimals,
   setTestBiopsyNumbers,
   updateReportEmail,
   type ActionResult,
 } from "../settings/actions";
+import type { PrefKind } from "@/lib/pipeline/preferences";
 import { histopathology } from "@/config/report-types";
 import { formatWhen, SECTION_LABELS, SECTION_ORDER } from "@/lib/app/format";
 import HoldKeySetting from "./HoldKeySetting";
@@ -18,6 +21,9 @@ import MembersSection, { type MemberRow } from "./MembersSection";
 import SupportAccessSection from "./SupportAccessSection";
 import styles from "../ui.module.css";
 
+
+type PrefCandidate = { id: string | null; from: string; to: string; kind: PrefKind; auto: boolean; occurrences: number };
+type PrefRule = { id: string; from: string; to: string; kind: PrefKind; auto: boolean; status: "approved" | "off" };
 
 export default function SettingsScreen({
   lab,
@@ -27,6 +33,7 @@ export default function SettingsScreen({
   canEditGlossary,
   email,
   learned,
+  preferences,
 }: {
   lab: {
     name: string;
@@ -43,6 +50,8 @@ export default function SettingsScreen({
   canEditGlossary: boolean;
   /** Glossary words added automatically: lower-case word → date added. */
   learned: Record<string, string>;
+  /** Learned preferences: candidates to decide on, and the rules already set. */
+  preferences: { candidates: PrefCandidate[]; rules: PrefRule[] };
   email: string | null;
 }) {
   const [pending, startTransition] = useTransition();
@@ -54,6 +63,10 @@ export default function SettingsScreen({
   const [headings, setHeadings] = useState<Record<string, string>>(initialHeadings);
   const initialTestNumbers = lab.test_biopsy_numbers.join(", ");
   const [testNumbers, setTestNumbers] = useState(initialTestNumbers);
+  // Candidates the doctor chose "Not now" on: hidden until the page reloads.
+  const [dismissed, setDismissed] = useState<Set<string>>(new Set());
+  const prefKey = (from: string, to: string) => `${from.toLowerCase()}→${to.toLowerCase()}`;
+  const candidates = preferences.candidates.filter((c) => !dismissed.has(prefKey(c.from, c.to)));
   const headingsChanged = SECTION_ORDER.some((k) => headings[k] !== initialHeadings[k]);
 
   const run = (action: () => Promise<ActionResult>, done?: string, after?: () => void) =>
@@ -205,6 +218,117 @@ export default function SettingsScreen({
         Words the speech-to-text listens for and the spellings the report uses.
         {!canEditGlossary && " Only doctors and admins can change it."}
       </p>
+
+      {(canEditGlossary || preferences.rules.length > 0) && (
+        <>
+          <h2 className={styles.groupLabel}>Learned preferences</h2>
+          <div className={styles.group}>
+            {canEditGlossary && candidates.length === 0 && preferences.rules.length === 0 && (
+              <p className={styles.row} style={{ color: "var(--secondary)" }}>
+                Nothing yet. When your lab makes the same change a few times, it shows up here for you to approve.
+              </p>
+            )}
+
+            {canEditGlossary &&
+              candidates.map((c) => (
+                <div key={prefKey(c.from, c.to)} className={styles.prefCard}>
+                  <p className={styles.prefText}>
+                    You often write “<b>{c.from}</b>” as “<b>{c.to}</b>”.
+                  </p>
+                  <p className={styles.rowSub} style={{ whiteSpace: "normal" }}>
+                    {c.auto
+                      ? "Do this automatically from now on?"
+                      : "This touches a number, a side or an important word, so it can only ever be a suggestion — never automatic. Offer it each time?"}
+                  </p>
+                  <div className={styles.prefActions}>
+                    <button
+                      type="button"
+                      className={`${styles.button} ${styles.buttonSmall}`}
+                      disabled={pending}
+                      onClick={() =>
+                        run(
+                          () => setLearnedPref({ from: c.from, to: c.to, kind: c.kind, status: "approved" }),
+                          c.auto ? "Rule added." : "Suggestion added."
+                        )
+                      }
+                    >
+                      Yes
+                    </button>
+                    <button
+                      type="button"
+                      className={`${styles.button} ${styles.buttonSmall} ${styles.buttonQuiet}`}
+                      disabled={pending}
+                      onClick={() => run(() => setLearnedPref({ from: c.from, to: c.to, kind: c.kind, status: "declined" }), "Won't suggest that.")}
+                    >
+                      No
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.textButton}
+                      disabled={pending}
+                      onClick={() => setDismissed((d) => new Set(d).add(prefKey(c.from, c.to)))}
+                    >
+                      Not now
+                    </button>
+                  </div>
+                </div>
+              ))}
+
+            {preferences.rules.length > 0 && (
+              <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
+                {preferences.rules.map((r, i) => (
+                  <li
+                    key={r.id}
+                    className={`${styles.row} ${i === 0 && canEditGlossary && candidates.length > 0 ? styles.rowDivided : ""}`}
+                    style={{ paddingTop: 0, paddingBottom: 0 }}
+                  >
+                    <span className={styles.rowMain}>
+                      “{r.from}” → “{r.to}”
+                      <span className={styles.rowSub} style={{ display: "block" }}>
+                        {r.status === "off" ? "Off" : r.auto ? "Applied automatically" : "Offered as a suggestion"}
+                      </span>
+                    </span>
+                    {canEditGlossary && (
+                      <span style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                        <button
+                          type="button"
+                          role="switch"
+                          className={styles.toggle}
+                          aria-checked={r.status === "approved"}
+                          aria-label={`Turn this rule ${r.status === "approved" ? "off" : "on"}`}
+                          disabled={pending}
+                          onClick={() =>
+                            run(() =>
+                              setLearnedPref({ from: r.from, to: r.to, kind: r.kind, status: r.status === "approved" ? "off" : "approved" })
+                            )
+                          }
+                        />
+                        <button
+                          type="button"
+                          className={`${styles.textButton} ${styles.destructive}`}
+                          style={{ fontSize: 15 }}
+                          disabled={pending}
+                          onClick={() => {
+                            if (window.confirm("Remove this rule? The app will stop using it.")) run(() => deleteLearnedPref(r.id));
+                          }}
+                          aria-label="Remove rule"
+                        >
+                          Remove
+                        </button>
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <p className={styles.groupFooter}>
+            The app applies the safe rules automatically and shows “Lab preference applied” on each change, with one-tap undo. Anything that touches a number, a side or
+            an important word is only ever suggested, never changed on its own.
+            {!canEditGlossary && " Only doctors and admins can change these."}
+          </p>
+        </>
+      )}
 
       <h2 className={styles.groupLabel}>Section heading words</h2>
       <form

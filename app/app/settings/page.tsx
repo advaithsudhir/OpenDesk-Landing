@@ -1,7 +1,14 @@
 import { canEditContent, getAppContext } from "@/lib/app/context";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { aggregateEditRules } from "@/lib/pipeline/labLearning";
+import { candidatePreferences, type PrefKind } from "@/lib/pipeline/preferences";
 import NoLab from "../components/NoLab";
 import SettingsScreen from "../components/SettingsScreen";
+
+/** How many times an edit must repeat in a lab before it's offered as a rule. */
+const PREF_MIN_COUNT = 3;
+
+type StoredPref = { id: string; from_text: string; to_text: string; kind: PrefKind; auto: boolean; status: string; occurrences: number };
 
 export const metadata = { title: "Settings — OpenDesk" };
 
@@ -12,6 +19,37 @@ export default async function SettingsPage() {
   // Words added automatically (and not removed since), with the date.
   const { data: learnedRows } = await supabase.from("glossary_learning").select("*").eq("lab_id", lab.id).is("removed_at", null);
   const learned = Object.fromEntries((learnedRows ?? []).map((r) => [r.term_key as string, r.added_at as string]));
+
+  // Learned preferences: stored rows, plus candidates worked out from edits
+  // the lab has made at least PREF_MIN_COUNT times. Both tables may not exist
+  // before their migrations — tolerate the error (nothing to show yet).
+  const [storedRes, editRes] = await Promise.all([
+    supabase
+      .from("learned_preferences")
+      .select("id, from_text, to_text, kind, auto, status, occurrences")
+      .eq("lab_id", lab.id)
+      .eq("report_type", "histopathology"),
+    supabase.from("lab_edits").select("changes").eq("lab_id", lab.id).eq("report_type", "histopathology").limit(500),
+  ]);
+  const stored = (storedRes.data ?? []) as StoredPref[];
+  const seeded = stored.filter((p) => p.status === "suggested");
+  const decided = stored.filter((p) => p.status !== "suggested");
+  const rules = aggregateEditRules((editRes.data ?? []).flatMap((r) => (r.changes ?? []) as { from: string; to: string }[]), PREF_MIN_COUNT);
+  // Candidates: the lab's seeded "suggested" rows first, then edits we noticed
+  // that haven't been stored or decided yet.
+  const candidates: { id: string | null; from_text: string; to_text: string; kind: PrefKind; auto: boolean; occurrences: number }[] = [
+    ...seeded.map((p) => ({ id: p.id, from_text: p.from_text, to_text: p.to_text, kind: p.kind, auto: p.auto, occurrences: p.occurrences })),
+    ...candidatePreferences(rules, stored).map((c) => ({
+      id: null,
+      from_text: c.from_text,
+      to_text: c.to_text,
+      kind: c.kind,
+      auto: c.auto,
+      occurrences: c.occurrences ?? 0,
+    })),
+  ];
+  const approved = stored.filter((p) => p.status === "approved");
+  const off = stored.filter((p) => p.status === "off");
 
   // "*": works before and after the onboarding migration (invites, deactivation).
   const { data: memberRows } = await supabase.from("lab_members").select("*").eq("lab_id", lab.id).order("full_name");
@@ -78,6 +116,24 @@ export default async function SettingsPage() {
         canEditGlossary={canEditContent(role)}
         email={user.email ?? null}
         learned={learned}
+        preferences={{
+          candidates: candidates.map((c) => ({
+            id: c.id,
+            from: c.from_text,
+            to: c.to_text,
+            kind: c.kind,
+            auto: c.auto,
+            occurrences: c.occurrences ?? 0,
+          })),
+          rules: [...approved, ...off].map((p) => ({
+            id: p.id,
+            from: p.from_text,
+            to: p.to_text,
+            kind: p.kind,
+            auto: p.auto,
+            status: p.status as "approved" | "off",
+          })),
+        }}
       />
     </>
   );

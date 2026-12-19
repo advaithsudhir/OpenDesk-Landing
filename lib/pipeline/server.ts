@@ -12,6 +12,7 @@ export { matchesPattern } from "./biopsy";
 import { labelIsAutomatic, specimenLabelFrom } from "./specimen";
 import { aggregateEditRules, onlyThisLabsRealCases, textKeyterms, type LearningRow, type EditPair, type LabExample } from "./labLearning";
 import { buildSttTerms } from "./sttTerms";
+import type { LabPreference } from "./preferences";
 import { ServiceError } from "./suggestionService";
 import { getReportType, sectionKeys, type ReportType } from "../../config/report-types";
 import { PipelineError, type LabContext, type PastCorrection, type SectionKey, type UsageRecord } from "./types";
@@ -95,7 +96,7 @@ export async function loadLabContext(
   labId: string,
   reportType: string = "histopathology"
 ): Promise<LabContext> {
-  const [lab, templates, feedback, examples, edits] = await Promise.all([
+  const [lab, templates, feedback, examples, edits, prefs] = await Promise.all([
     supabase.from("labs").select("*").eq("id", labId).single(),
     supabase.from("section_templates").select("*").eq("lab_id", labId).order("name"),
     supabase
@@ -109,6 +110,16 @@ export async function loadLabContext(
       .limit(100),
     loadLearningRows(supabase, "lab_examples", "case_id, specimen_type, site, sections, created_at", labId, reportType, 200),
     loadLearningRows(supabase, "lab_edits", "case_id, changes", labId, reportType, 500),
+    // Approved rules: the safe ones (auto) are applied automatically, the
+    // rest are offered as suggestions. Before the learned-preferences
+    // migration the table doesn't exist: no rules yet.
+    supabase
+      .from("learned_preferences")
+      .select("from_text, to_text, kind, auto, status")
+      .eq("lab_id", labId)
+      .eq("report_type", reportType)
+      .eq("status", "approved")
+      .limit(200),
   ]);
   if (lab.error || templates.error) throw new HttpError(500, "Couldn't read the lab's glossary and templates.");
 
@@ -138,6 +149,7 @@ export async function loadLabContext(
     pastCorrections,
     examples: examples as unknown as LabExample[],
     editRules: aggregateEditRules(edits.flatMap((r) => (r.changes ?? []) as EditPair[])),
+    preferences: (prefs.error ? [] : (prefs.data ?? [])) as unknown as LabPreference[],
   };
 }
 

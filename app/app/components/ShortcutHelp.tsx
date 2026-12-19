@@ -9,6 +9,7 @@ const SHORTCUTS: [string[], string][] = [
   [["K"], "Previous suggestion or issue"],
   [["Tab"], "Accept the current suggestion"],
   [["Esc"], "Keep as said (reject the current suggestion)"],
+  [["E"], "Correct the selected word or phrase"],
   [["Ctrl", "Z"], "Undo the last change (in a text box with no unsaved typing: undo that section)"],
   [["Ctrl", "Enter"], "Approve and email (when allowed); in a text box: save"],
   [["/"], "Search cases"],

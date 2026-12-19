@@ -23,6 +23,8 @@ import { buildReportEmail, reportSections, reportSectionsHtml, reportSectionsTex
 import { sendIdempotencyKey, sendReport } from "../lib/report/send.ts";
 import { checkDemoRequest, demoRequestEmail, DEMO_REQUEST_TO, RateLimiter } from "../lib/site/demoRequest.ts";
 import { fitsSection, isGrossMicroSwap } from "../lib/pipeline/sectionFit.ts";
+import { isSafePreference, classifyPreference, candidatePreferences, applyLabPreferences, suggestPreferences } from "../lib/pipeline/preferences.ts";
+import { wordAlternatives } from "../lib/app/wordAlternatives.ts";
 import { textKeyterms } from "../lib/pipeline/labLearning.ts";
 import { hasCriticalTerm, isCriticalSuggestion } from "../lib/pipeline/criticalTerms.ts";
 import { keepAllAsSaid } from "../lib/pipeline/suggestionService.ts";
@@ -1310,6 +1312,77 @@ test("nature of specimen fits short specimen phrases; ambiguous text doesn't cla
   assert.equal(fitsSection("macroscopy", "a"), false);
   assert.equal(isGrossMicroSwap("macroscopy", "microscopy"), true);
   assert.equal(isGrossMicroSwap("macroscopy", "diagnosis"), false);
+});
+
+/* ------------------------------------------------------------------ */
+console.log("Learned preferences (safety, classify, apply, suggest)");
+test("safe edits (spelling, wording, formatting) may be automatic", () => {
+  assert.equal(isSafePreference("multinodular goitre", "MNG"), true);
+  assert.equal(isSafePreference("grey white", "grey-white"), true);
+  assert.equal(isSafePreference("colour", "color"), true);
+});
+test("edits touching numbers, negations, sides, critical words or diagnoses are never automatic", () => {
+  assert.equal(isSafePreference("level 2", "level II"), false, "digit");
+  assert.equal(isSafePreference("level two", "level 2"), false, "spelled number");
+  assert.equal(isSafePreference("level i", "level II"), false, "roman numeral");
+  assert.equal(isSafePreference("no atypia", "atypia absent"), false, "negation");
+  assert.equal(isSafePreference("left lobe", "right lobe"), false, "laterality");
+  assert.equal(isSafePreference("tumour", "carcinoma"), false, "critical word");
+  assert.equal(isSafePreference("growth", "adenoma"), false, "diagnosis -oma");
+});
+test("classify names the kind of edit", () => {
+  assert.equal(classifyPreference("cut section", "Cut section"), "format");
+  assert.equal(classifyPreference("multinodular goitre", "MNG"), "wording");
+  assert.equal(classifyPreference("goitre", "goiter"), "spelling");
+});
+test("candidates drop already-decided edits and compute safety", () => {
+  const rules = [
+    { from: "multinodular goitre", to: "MNG", count: 4 },
+    { from: "level 2", to: "level II", count: 5 },
+    { from: "colour", to: "color", count: 3 },
+  ];
+  const decided = [{ from_text: "colour", to_text: "color" }];
+  const cands = candidatePreferences(rules, decided);
+  assert.equal(cands.length, 2, "decided one left out");
+  assert.equal(cands.find((c) => c.from_text === "multinodular goitre").auto, true);
+  assert.equal(cands.find((c) => c.from_text === "level 2").auto, false, "number → suggestion only");
+});
+test("auto preferences are applied; unsafe ones are never applied even if flagged auto", () => {
+  const prefs = [
+    { from_text: "multinodular goitre", to_text: "MNG", kind: "wording", auto: true },
+    { from_text: "level 2", to_text: "level II", kind: "wording", auto: true }, // wrongly flagged auto
+  ];
+  const r = applyLabPreferences("A multinodular goitre at level 2.", prefs);
+  assert.equal(r.text, "A MNG at level 2.", "safe applied, unsafe left alone");
+  assert.deepEqual(r.applied, [{ from: "multinodular goitre", to: "MNG" }]);
+});
+test("apply respects word boundaries and keeps surrounding text", () => {
+  const prefs = [{ from_text: "firm", to_text: "hard", kind: "wording", auto: true }];
+  // "confirm" must not become "conhard".
+  assert.equal(applyLabPreferences("A firm, confirmed nodule.", prefs).text, "A hard, confirmed nodule.");
+});
+test("suggestion-only preferences surface as matches, never auto-applied", () => {
+  const prefs = [{ from_text: "level 2", to_text: "level II", kind: "wording", auto: false }];
+  assert.equal(applyLabPreferences("Node at level 2.", prefs).applied.length, 0);
+  const m = suggestPreferences("Node at level 2.", prefs);
+  assert.equal(m.length, 1);
+  assert.equal(m[0].current_text, "level 2");
+  assert.equal(m[0].suggested_text, "level II");
+});
+
+console.log("Tap-to-correct alternatives");
+test("past fixes come first, then close vocabulary; the word itself is never offered", () => {
+  const data = {
+    vocabulary: ["carcinoma", "sarcoma", "cassette", "cassettes"],
+    pastCorrections: [{ from: "carcinooma", to: "carcinoma" }],
+  };
+  const alts = wordAlternatives("carcinooma", data);
+  assert.equal(alts[0], "carcinoma", "past fix first");
+  assert.ok(!alts.includes("carcinooma"), "never suggests the word back");
+});
+test("capitalisation of the tapped word is copied onto suggestions", () => {
+  const alts = wordAlternatives("Cassete", { vocabulary: ["cassette"], pastCorrections: [] });
+  assert.equal(alts[0], "Cassette");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

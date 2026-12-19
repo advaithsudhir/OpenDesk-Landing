@@ -255,6 +255,7 @@ async function loadLab() {
         pastCorrections: [],
         examples: [],
         editRules: [],
+        preferences: [],
       };
     }
   }
@@ -285,6 +286,7 @@ async function loadLab() {
     pastCorrections: [],
     examples: [],
     editRules: [],
+    preferences: [],
   };
 }
 

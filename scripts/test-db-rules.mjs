@@ -166,6 +166,23 @@ await test("staff can't add examples; nobody can edit or delete them", async () 
   const deleted = await as(id.docA, "delete from public.lab_edits returning id");
   assert.equal(changed.length + deleted.length, 0);
 });
+await test("learned preferences: doctors set them, staff can't, and labs stay separate", async () => {
+  // A doctor approves a rule for their own lab.
+  await as(id.docA, "select public.set_learned_pref($1, 'histopathology', 'multinodular goitre', 'MNG', 'wording', true, 'approved')", [id.labA]);
+  assert.equal((await as(id.docA, "select 1 from public.learned_preferences where lab_id = $1 and status = 'approved'", [id.labA])).length, 1);
+  // Staff can't set or delete a rule.
+  assert.ok(await refused(id.staffA, "select public.set_learned_pref($1, 'histopathology', 'a', 'b', 'wording', true, 'approved')", [id.labA]));
+  // A doctor can't write a rule into another lab.
+  assert.ok(await refused(id.docA, "select public.set_learned_pref($1, 'histopathology', 'a', 'b', 'wording', true, 'approved')", [id.labB]));
+  // Lab B can't see Lab A's rules.
+  assert.equal((await as(id.docB, "select * from public.learned_preferences where lab_id = $1", [id.labA])).length, 0);
+  // Deleting another lab's rule (by id) does nothing it isn't allowed to.
+  const prefId = (await as(id.docA, "select id from public.learned_preferences where lab_id = $1 limit 1", [id.labA]))[0].id;
+  assert.ok(await refused(id.docB, "select public.delete_learned_pref($1)", [prefId]));
+  assert.equal((await as(id.docA, "select 1 from public.learned_preferences where id = $1", [prefId])).length, 1, "still there");
+  await as(id.docA, "select public.delete_learned_pref($1)", [prefId]);
+  assert.equal((await as(id.docA, "select 1 from public.learned_preferences where id = $1", [prefId])).length, 0, "doctor can delete their own");
+});
 await test("can't approve another lab's case", async () => {
   assert.ok(await refused(id.docA, "select public.approve_case($1, null, null, '{}'::jsonb, '[]'::jsonb)", [id.caseB]));
 });

@@ -1,5 +1,6 @@
 import type { ReportType } from "../../config/report-types";
 import type { EditRule, LabExample } from "./labLearning";
+import type { LabPreference } from "./preferences";
 import type { Suggestion } from "./suggestions";
 
 /** A section key of the case's report type, e.g. "macroscopy". */
@@ -36,6 +37,8 @@ export type LabContext = {
   examples: LabExample[];
   /** Edits this lab's doctors made to the AI's draft more than once (lab_edits). */
   editRules: EditRule[];
+  /** Approved rules the pipeline applies automatically (learned_preferences, status approved + auto). */
+  preferences: LabPreference[];
   /** labs.status: a paused lab can't dictate or send (set by OpenDesk). */
   paused?: boolean;
 };

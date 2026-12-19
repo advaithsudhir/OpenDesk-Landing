@@ -1,0 +1,136 @@
+// Learned preferences: edits a lab makes again and again, which a doctor can
+// approve as automatic rules. SAFETY: a rule may only change spelling,
+// formatting, wording style or placement. Anything touching a number
+// (digits, spelled numbers or Roman numerals), a negation, a side/laterality,
+// a critical word or a diagnosis is only ever offered as a suggestion, never
+// applied automatically. Pure (used on the server and in the browser).
+
+import { hasCriticalTerm } from "./criticalTerms";
+
+export type PrefKind = "format" | "spelling" | "wording" | "placement";
+
+export type LabPreference = {
+  id?: string;
+  from_text: string;
+  to_text: string;
+  kind: PrefKind;
+  /** May be applied automatically (true) or only ever offered as a suggestion (false). */
+  auto: boolean;
+  occurrences?: number;
+  status?: "suggested" | "approved" | "off" | "declined";
+};
+
+const NUMBER_WORDS = /\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|half|point)\b/i;
+const ROMAN = /\b[ivxl]{1,5}\)?\b/i; // node levels etc. (count as numbers)
+const NEGATION = /\b(no|not|without|nil|absent|negative|none|neither|nor|free of)\b/i;
+const LATERALITY = /\b(left|right|bilateral|unilateral|lt|rt)\b/i;
+const DIAGNOSIS = /\b(\w*oma|malignan\w*|dysplas\w*|metastat\w*|invasi\w*)\b/i;
+
+const hasNumber = (s: string) => /\d/.test(s) || NUMBER_WORDS.test(s) || ROMAN.test(s);
+
+/** May this edit ever be applied automatically? (Only safe, meaning-preserving edits.) */
+export function isSafePreference(fromText: string, toText: string): boolean {
+  const both = `${fromText} ${toText}`;
+  if (hasNumber(both) || NEGATION.test(both) || LATERALITY.test(both)) return false;
+  if (hasCriticalTerm(both) || DIAGNOSIS.test(both)) return false;
+  return true;
+}
+
+const words = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(/\s+/).filter(Boolean);
+
+/** What kind of edit this is (for the label the doctor sees). */
+export function classifyPreference(fromText: string, toText: string): PrefKind {
+  if (fromText.trim() !== toText.trim() && words(fromText).join(" ") === words(toText).join(" ")) return "format";
+  const a = words(fromText).join("");
+  const b = words(toText).join("");
+  if (a && b && a.length > 2 && b.length > 2 && (a.includes(b) || b.includes(a) || levenshtein(a, b) <= 2)) return "spelling";
+  return "wording";
+}
+
+function levenshtein(a: string, b: string): number {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...new Array<number>(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++)
+    for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Candidate preferences the lab hasn't decided on, from edits its doctors
+ * made at least `minCount` times (see aggregateEditRules). Each carries its
+ * kind and whether it could ever be applied automatically; edits the lab
+ * has already approved, turned off or declined are left out.
+ */
+export function candidatePreferences(
+  rules: { from: string; to: string; count: number }[],
+  decided: { from_text: string; to_text: string }[] = []
+): LabPreference[] {
+  const seen = new Set(decided.map((d) => `${d.from_text.toLowerCase()}→${d.to_text.toLowerCase()}`));
+  const out: LabPreference[] = [];
+  for (const r of rules) {
+    const from = r.from.trim();
+    const to = r.to.trim();
+    if (!from || !to || from.toLowerCase() === to.toLowerCase()) continue;
+    if (seen.has(`${from.toLowerCase()}→${to.toLowerCase()}`)) continue;
+    out.push({
+      from_text: from,
+      to_text: to,
+      kind: classifyPreference(from, to),
+      auto: isSafePreference(from, to),
+      occurrences: r.count,
+      status: "suggested",
+    });
+  }
+  return out;
+}
+
+export type AppliedPreference = { from: string; to: string };
+
+export type PreferenceMatch = { start: number; end: number; current_text: string; suggested_text: string; reason: string };
+
+/**
+ * Where a lab's suggestion-only preferences (approved but not safe to apply
+ * automatically) match the text from `from` on. Each becomes a suggestion
+ * the doctor confirms, never an automatic change. Auto rules are left to
+ * applyLabPreferences.
+ */
+export function suggestPreferences(text: string, preferences: LabPreference[], from = 0): PreferenceMatch[] {
+  const out: PreferenceMatch[] = [];
+  for (const p of preferences) {
+    if (p.auto || !p.from_text.trim() || isSafePreference(p.from_text, p.to_text)) continue;
+    const boundary = /^[a-z0-9]/i.test(p.from_text) ? "\\b" : "";
+    const tail = /[a-z0-9]$/i.test(p.from_text) ? "\\b" : "";
+    const re = new RegExp(`${boundary}${escapeRe(p.from_text)}${tail}`, "gi");
+    for (const m of text.slice(from).matchAll(re)) {
+      const start = from + m.index!;
+      const end = start + m[0].length;
+      if (out.some((o) => start < o.end && end > o.start)) continue;
+      out.push({ start, end, current_text: m[0], suggested_text: p.to_text, reason: "Your lab usually writes it this way." });
+    }
+  }
+  return out;
+}
+
+/**
+ * Applies a lab's approved, auto-applicable preferences to one section's
+ * text (each whole-phrase occurrence), returning the new text and what was
+ * changed. Case-insensitive match; the replacement is written as approved.
+ */
+export function applyLabPreferences(text: string, preferences: LabPreference[]): { text: string; applied: AppliedPreference[] } {
+  let out = text;
+  const applied: AppliedPreference[] = [];
+  for (const p of preferences) {
+    if (!p.auto || !p.from_text.trim()) continue;
+    // Not safe to auto-apply, whatever the stored flag says: never touch it.
+    if (!isSafePreference(p.from_text, p.to_text)) continue;
+    const boundary = /^[a-z0-9]/i.test(p.from_text) ? "\\b" : "";
+    const re = new RegExp(`${boundary}${escapeRe(p.from_text)}${/[a-z0-9]$/i.test(p.from_text) ? "\\b" : ""}`, "gi");
+    if (re.test(out)) {
+      out = out.replace(re, p.to_text);
+      applied.push({ from: p.from_text, to: p.to_text });
+    }
+  }
+  return { text: out, applied };
+}

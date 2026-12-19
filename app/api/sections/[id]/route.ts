@@ -8,10 +8,18 @@
 import { NextResponse } from "next/server";
 import * as z from "zod/v4";
 import { errorResponse, HttpError, requireUser, syncSpecimenLabel } from "@/lib/pipeline/server";
+import { runReportChecks } from "@/reportChecks";
 
 export const runtime = "nodejs";
 
-const Body = z.object({ text: z.string().optional(), reviewed: z.boolean().optional() });
+const Body = z.object({
+  text: z.string().optional(),
+  reviewed: z.boolean().optional(),
+  // A tap-to-correct change: the word/phrase replaced and what it became.
+  // Recorded as a correction the lab can learn from (like an accepted
+  // suggestion), on top of the edit itself.
+  correction: z.object({ from: z.string().min(1).max(200), to: z.string().max(200) }).optional(),
+});
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -63,6 +71,54 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
           })),
           p_source: "reject",
         });
+      }
+    }
+
+    // A tapped correction is learning too, even when it didn't resolve a
+    // pending suggestion: record it so the lab's repeated fixes can become a
+    // suggested rule (see learned preferences).
+    const correction = parsed.data.correction;
+    if (newText !== undefined && correction && correction.from.trim() && correction.from.trim() !== correction.to.trim()) {
+      await supabase.rpc("save_suggestion_outcome", {
+        p_case_id: before!.case_id,
+        p_sections: [],
+        p_feedback: [
+          {
+            kind: "term",
+            heard_text: correction.from.trim().slice(0, 500),
+            suggested_text: correction.to.trim().slice(0, 500),
+            final_text: correction.to.trim().slice(0, 500),
+            accepted: true,
+          },
+        ],
+        p_source: "reject",
+      });
+    }
+
+    // Re-run the code checks on the corrected text. These are self-contained
+    // (a manual edit becomes its own check source), so they catch a
+    // correction that introduces a problem — e.g. non-English script — and
+    // flag it for review. They only ever add a flag, never clear one (only
+    // "I've checked this" clears review).
+    if (newText !== undefined) {
+      const { data: now } = await supabase
+        .from("case_sections")
+        .select("check_source, check_issues, needs_review")
+        .eq("id", id)
+        .maybeSingle();
+      if (now) {
+        const fresh = runReportChecks(now.check_source ?? newText, newText).issues;
+        const existing = (now.check_issues ?? []) as { source?: string; type: string; message: string; detail?: string[] }[];
+        const added = fresh.filter((f) => !existing.some((e) => e.type === f.type && e.message === f.message));
+        if (added.length) {
+          await supabase
+            .from("case_sections")
+            .update({
+              check_issues: [...existing, ...added.map((f) => ({ source: "code", type: f.type, message: f.message, detail: f.detail }))],
+              needs_review: true,
+            })
+            .eq("id", id);
+        }
       }
     }
 
