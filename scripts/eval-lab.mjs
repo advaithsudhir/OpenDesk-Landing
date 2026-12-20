@@ -43,6 +43,17 @@ const assumeYes = argv.includes("--yes");
 const REPORT_TYPE = "histopathology";
 const INR_PER_USD = 88;
 const EST_INR_PER_SECTION = 0.6; // rough; the real token cost is reported at the end
+// Round A reached production on 16 Dec 2026. We bucket each case by the day it
+// was dictated (in India time) so you can see accuracy before vs after that,
+// without ever printing a raw date.
+const ROUND_A_DAY = "2026-12-16";
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+const istDay = (iso) => (iso ? new Date(new Date(iso).getTime() + IST_OFFSET_MS).toISOString().slice(0, 10) : null);
+const roundBucket = (iso) => {
+  const day = istDay(iso);
+  if (!day) return "unknown";
+  return day < ROUND_A_DAY ? "before Round A (before 16 Dec)" : "Round A and after (16 Dec on)";
+};
 if (!labQuery) {
   console.error('Usage: npm run eval:lab -- "<lab name>" [--yes]');
   process.exit(1);
@@ -222,7 +233,18 @@ for (let i = 0; i < chosen.length; i++) {
     done++;
     process.stdout.write(`\r  re-run ${done}/${sectionCount} sections…`);
   }
-  scored.push({ caseId: `case-${String(i + 1).padStart(2, "0")}`, heardFinalFresh: dictatedSections(r), sections });
+  // When this case was dictated: the earliest dictation across its sections
+  // (used only to bucket before/after Round A; never written to the file).
+  const dictatedAt = r.sections
+    .flatMap((s) => s.history.filter((h) => h.source === "dictation").map((h) => h.created_at))
+    .filter(Boolean)
+    .sort()[0] ?? r.case?.created_at ?? null;
+  scored.push({
+    caseId: `case-${String(i + 1).padStart(2, "0")}`,
+    bucket: roundBucket(dictatedAt),
+    heardFinalFresh: dictatedSections(r),
+    sections,
+  });
 }
 process.stdout.write("\n");
 await supabase.auth.signOut();
@@ -231,6 +253,22 @@ const summary = scoreLab(scored.map((c) => ({ caseId: c.caseId, sections: c.sect
 const regressions = scored.flatMap((c) =>
   c.sections.filter((s) => s.regressed).map((s) => ({ caseId: c.caseId, section: s.section, draft: s.draft, fresh: s.fresh }))
 );
+
+// Before vs after Round A (16 Dec), so we can see whether it changed accuracy.
+const byBucket = {};
+for (const c of scored) (byBucket[c.bucket] ??= []).push(c);
+const bucketSummaries = Object.entries(byBucket).map(([bucket, cs]) => {
+  const s = scoreLab(cs.map((c) => ({ caseId: c.caseId, sections: c.sections })));
+  return {
+    bucket,
+    cases: s.cases,
+    sections: s.sections,
+    unchangedPct: Number(s.unchangedPct.toFixed(1)),
+    wordsPerCase: Number(s.wordsPerCase.toFixed(1)),
+    serious: s.serious.length,
+    regressions: cs.reduce((n, c) => n + c.sections.filter((x) => x.regressed).length, 0),
+  };
+});
 
 // --- Real cost from token usage ---------------------------------------------
 const tok = usage.reduce(
@@ -262,6 +300,7 @@ const out = deidentifyDeep(
       seriousByKind: summary.seriousByKind,
       regressions: regressions.length,
     },
+    byRound: bucketSummaries,
     serious: summary.serious,
     regressions,
     cases: scored.map((c) => ({
@@ -293,6 +332,10 @@ console.log(`Sections unchanged: ${summary.unchanged} (${summary.unchangedPct.to
 console.log(`Words changed per case: ${summary.wordsPerCase.toFixed(1)}`);
 console.log(`Serious errors: ${summary.serious.length}${summary.serious.length ? `  (${Object.entries(summary.seriousByKind).map(([k, n]) => `${k}: ${n}`).join(", ")})` : ""}`);
 console.log(`Regressions (pipeline output now differs from the draft it made at dictation time): ${regressions.length}`);
+console.log(`\nBefore vs after Round A (16 Dec), by when each case was dictated:`);
+for (const b of bucketSummaries) {
+  console.log(`  ${b.bucket}: ${b.cases} case(s), ${b.sections} section(s) — unchanged ${b.unchangedPct}%, words/case ${b.wordsPerCase}, serious ${b.serious}, regressions ${b.regressions}`);
+}
 console.log(
   `\nTokens: ${tok.in} in (+${tok.cacheRead} cached read, ${tok.cacheWrite} cached write), ${tok.out} out.` +
     `  Estimated cost ≈ ₹${estInr.toFixed(0)} ($${(estInr / INR_PER_USD).toFixed(2)}).`
