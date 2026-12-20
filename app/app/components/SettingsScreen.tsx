@@ -23,7 +23,7 @@ import SupportAccessSection from "./SupportAccessSection";
 import styles from "../ui.module.css";
 
 
-type PrefCandidate = { id: string | null; from: string; to: string; kind: PrefKind; auto: boolean; occurrences: number };
+type PrefCandidate = { id: string | null; from: string; to: string; kind: PrefKind; auto: boolean; occurrences: number; starter?: boolean };
 type PrefRule = { id: string; from: string; to: string; kind: PrefKind; auto: boolean; status: "approved" | "off" };
 
 export default function SettingsScreen({
@@ -237,7 +237,8 @@ export default function SettingsScreen({
               candidates.map((c) => (
                 <div key={prefKey(c.from, c.to)} className={styles.prefCard}>
                   <p className={styles.prefText}>
-                    You often write “<b>{c.from}</b>” as “<b>{c.to}</b>”.
+                    {c.starter ? "A common convention: write " : "You often write "}
+                    “<b>{c.from}</b>” as “<b>{c.to}</b>”.
                   </p>
                   <p className={styles.rowSub} style={{ whiteSpace: "normal" }}>
                     {c.auto

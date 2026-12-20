@@ -18,7 +18,37 @@ export type LabPreference = {
   auto: boolean;
   occurrences?: number;
   status?: "suggested" | "approved" | "off" | "declined";
+  /** A built-in common convention offered to every lab (not learned from this lab's edits). */
+  starter?: boolean;
 };
+
+/**
+ * Common histopathology conventions offered to every lab as suggestion-only
+ * candidates. Each touches a number, so isSafePreference is false and they can
+ * never be auto-applied — only offered as a one-tap suggestion once a doctor
+ * approves them. Each `from_text` is context-qualified (e.g. "4 bits", never a
+ * bare "4") so it only matches a count, not a measurement.
+ */
+export const STARTER_PREFERENCES: { from_text: string; to_text: string }[] = [
+  // Small counts written as words ("4 bits" -> "Four bits").
+  ...(["bit", "core", "fragment", "piece", "polyp", "nodule"]).flatMap((noun) =>
+    (
+      [
+        ["2", "Two"],
+        ["3", "Three"],
+        ["4", "Four"],
+        ["5", "Five"],
+      ] as const
+    ).map(([d, w]) => ({ from_text: `${d} ${noun}s`, to_text: `${w} ${noun}s` }))
+  ),
+  // Node / tumour levels as proper Roman numerals ("level 2" -> "Level II"),
+  // and never lowercase "ll"/"lll" that speech-to-text produces for II/III.
+  { from_text: "level 2", to_text: "Level II" },
+  { from_text: "level 3", to_text: "Level III" },
+  { from_text: "level 4", to_text: "Level IV" },
+  { from_text: "level ll", to_text: "Level II" },
+  { from_text: "level lll", to_text: "Level III" },
+];
 
 const NUMBER_WORDS = /\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|half|point)\b/i;
 const ROMAN = /\b[ivxl]{1,5}\)?\b/i; // node levels etc. (count as numbers)
@@ -84,6 +114,23 @@ export function candidatePreferences(
     });
   }
   return out;
+}
+
+/**
+ * The built-in starter conventions as candidates the lab hasn't decided on
+ * yet, deduped against what it has already approved/turned off/declined and
+ * against `alsoDecided` (e.g. candidates already learned from its own edits).
+ * All are suggestion-only; `occurrences` is left out because they aren't
+ * counted from this lab's history.
+ */
+export function starterCandidates(
+  decided: { from_text: string; to_text: string }[] = [],
+  alsoDecided: { from_text: string; to_text: string }[] = []
+): LabPreference[] {
+  return candidatePreferences(
+    STARTER_PREFERENCES.map((p) => ({ from: p.from_text, to: p.to_text, count: 0 })),
+    [...decided, ...alsoDecided]
+  ).map(({ occurrences: _ignored, ...c }) => ({ ...c, starter: true }));
 }
 
 export type AppliedPreference = { from: string; to: string };

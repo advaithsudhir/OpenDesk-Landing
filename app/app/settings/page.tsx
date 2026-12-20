@@ -1,7 +1,7 @@
 import { canEditContent, getAppContext } from "@/lib/app/context";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { aggregateEditRules } from "@/lib/pipeline/labLearning";
-import { candidatePreferences, type PrefKind } from "@/lib/pipeline/preferences";
+import { candidatePreferences, starterCandidates, type PrefKind } from "@/lib/pipeline/preferences";
 import type { WeekStat } from "../components/AccuracyOverTime";
 import NoLab from "../components/NoLab";
 import SettingsScreen from "../components/SettingsScreen";
@@ -37,16 +37,27 @@ export default async function SettingsPage() {
   const decided = stored.filter((p) => p.status !== "suggested");
   const rules = aggregateEditRules((editRes.data ?? []).flatMap((r) => (r.changes ?? []) as { from: string; to: string }[]), PREF_MIN_COUNT);
   // Candidates: the lab's seeded "suggested" rows first, then edits we noticed
-  // that haven't been stored or decided yet.
-  const candidates: { id: string | null; from_text: string; to_text: string; kind: PrefKind; auto: boolean; occurrences: number }[] = [
+  // that haven't been stored or decided yet, then common histopathology
+  // conventions (built-in, suggestion-only) the lab hasn't decided on.
+  const learnedCandidates = candidatePreferences(rules, stored);
+  const candidates: { id: string | null; from_text: string; to_text: string; kind: PrefKind; auto: boolean; occurrences: number; starter?: boolean }[] = [
     ...seeded.map((p) => ({ id: p.id, from_text: p.from_text, to_text: p.to_text, kind: p.kind, auto: p.auto, occurrences: p.occurrences })),
-    ...candidatePreferences(rules, stored).map((c) => ({
+    ...learnedCandidates.map((c) => ({
       id: null,
       from_text: c.from_text,
       to_text: c.to_text,
       kind: c.kind,
       auto: c.auto,
       occurrences: c.occurrences ?? 0,
+    })),
+    ...starterCandidates(stored, learnedCandidates).map((c) => ({
+      id: null,
+      from_text: c.from_text,
+      to_text: c.to_text,
+      kind: c.kind,
+      auto: c.auto,
+      occurrences: 0,
+      starter: true,
     })),
   ];
   const approved = stored.filter((p) => p.status === "approved");
@@ -128,6 +139,7 @@ export default async function SettingsPage() {
             kind: c.kind,
             auto: c.auto,
             occurrences: c.occurrences ?? 0,
+            starter: c.starter ?? false,
           })),
           rules: [...approved, ...off].map((p) => ({
             id: p.id,
