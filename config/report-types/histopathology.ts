@@ -105,6 +105,15 @@ export const histopathology: ReportType = {
   // From the shared knowledge pack (config/knowledge/histopathology).
   commonMishearings: MISHEARINGS,
 
+  invertibleFindings: [
+    {
+      trigger: "\\bpolyp",
+      suggestion: "Pseudopolyps",
+      reason:
+        'A lone "No polyps" is easy to mishear — "pseudopolyps" sounds almost the same. Please confirm which was dictated.',
+    },
+  ],
+
   negativeFindings: {
     patterns: [
       "^no atypia\\.?$",

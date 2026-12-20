@@ -13,8 +13,8 @@ import { findBiopsyNumber, isBiopsyLeadOnly, removeWordSequence, spokenToId } fr
 import { segmentTranscript, withoutHint } from "../lib/pipeline/segment.ts";
 import { cleanSpecimenLabel, labelIsAutomatic, specimenLabelFrom } from "../lib/pipeline/specimen.ts";
 import { buildSttTerms, estimateTokens, MAX_TERM_TOKENS, MAX_TERMS } from "../lib/pipeline/sttTerms.ts";
-import { ABBREVIATIONS, detectSpecimen, KNOWLEDGE_PACK_STATUS, packKeyterms, SCRIPT_FIXES } from "../config/knowledge/histopathology/index.ts";
-import { aggregateEditRules, deidentify, diffEdits, findMishearings, formatExamples, pickExamples } from "../lib/pipeline/labLearning.ts";
+import { ABBREVIATIONS, detectSpecimen, KNOWLEDGE_PACK_STATUS, packKeyterms, POLYP_TERMS, SCRIPT_FIXES } from "../config/knowledge/histopathology/index.ts";
+import { aggregateEditRules, deidentify, diffEdits, findMishearings, formatExamples, invertedFindingSuggestions, pickExamples } from "../lib/pipeline/labLearning.ts";
 import { renderReview, REVIEW_PATH } from "./build-knowledge-review.mjs";
 import { BACKUP_MARK, transcribe } from "../lib/pipeline/stt.ts";
 import { loadLabContext } from "../lib/pipeline/server.ts";
@@ -23,7 +23,7 @@ import { buildReportEmail, reportSections, reportSectionsHtml, reportSectionsTex
 import { sendIdempotencyKey, sendReport } from "../lib/report/send.ts";
 import { checkDemoRequest, demoRequestEmail, DEMO_REQUEST_TO, RateLimiter } from "../lib/site/demoRequest.ts";
 import { fitsSection, isGrossMicroSwap } from "../lib/pipeline/sectionFit.ts";
-import { isSafePreference, classifyPreference, candidatePreferences, applyLabPreferences, suggestPreferences } from "../lib/pipeline/preferences.ts";
+import { isSafePreference, classifyPreference, candidatePreferences, applyLabPreferences, suggestPreferences, starterCandidates, STARTER_PREFERENCES } from "../lib/pipeline/preferences.ts";
 import { wordAlternatives } from "../lib/app/wordAlternatives.ts";
 import { scoreSection, scoreLab } from "../lib/eval/rerunScore.ts";
 import { textKeyterms } from "../lib/pipeline/labLearning.ts";
@@ -241,6 +241,63 @@ test("grossing keyterms (from the pack) come after the lab's glossary, before th
   for (const w of ["bit", "firm", "cassettes", "formalin", "cores", "linear", "cystic", "excision"]) assert.ok(terms.includes(w), w);
   assert.ok(terms.indexOf("haemorrhage") < terms.indexOf("bit"));
   assert.ok(terms.indexOf("excision") < terms.indexOf("punch biopsy"), "then specimen types");
+});
+test("polyp-family terms are keyterms so speech-to-text listens for them", () => {
+  const pack = packKeyterms();
+  for (const w of ["polyps", "polypoid", "pseudopolyps"]) assert.ok(pack.includes(w), w);
+  for (const w of ["pseudopolyps", "polypoid", "polypectomy"]) assert.ok(POLYP_TERMS.includes(w), w);
+});
+test("a lone 'No polyps.' is flagged as a possible mishearing → Pseudopolyps", () => {
+  const rules = histopathology.invertibleFindings;
+  const m = invertedFindingSuggestions(rules, "No polyps.", 0, histopathology.negativeFindings.patterns);
+  assert.equal(m.length, 1);
+  assert.equal(m[0].current_text, "No polyps.");
+  assert.equal(m[0].suggested_text, "Pseudopolyps.");
+  // Span points at the sentence.
+  assert.equal("No polyps.".slice(m[0].start, m[0].end), "No polyps.");
+});
+test("a short lone negative with no known alternative is a confirm-only flag", () => {
+  const m = invertedFindingSuggestions([], "No pigment.", 0, histopathology.negativeFindings.patterns);
+  assert.equal(m.length, 1);
+  assert.equal(m[0].suggested_text, m[0].current_text, "confirm only: same text");
+  assert.match(m[0].reason, /opposite|re-record/i);
+});
+test("standard negatives ('No atypia.', 'No evidence of malignancy.') are known-good, not flagged", () => {
+  const kg = histopathology.negativeFindings.patterns;
+  for (const t of ["No atypia.", "No evidence of malignancy.", "Negative for malignancy."])
+    assert.equal(invertedFindingSuggestions(histopathology.invertibleFindings, t, 0, kg).length, 0, t);
+});
+test("a negative inside a longer description is not flagged (only a lone short sentence is)", () => {
+  const kg = histopathology.negativeFindings.patterns;
+  assert.equal(invertedFindingSuggestions([], "The colon shows no polyps and normal mucosa throughout.", 0, kg).length, 0);
+  assert.equal(invertedFindingSuggestions([], "No polyps. Mucosa is unremarkable.", 0, kg).length, 0, "two sentences");
+});
+test("inverted-finding flag reads only the newly dictated text (from the given offset)", () => {
+  const base = "Sections show colonic mucosa with crypt distortion. ";
+  const m = invertedFindingSuggestions(histopathology.invertibleFindings, base + "No polyps.", base.length, histopathology.negativeFindings.patterns);
+  assert.equal(m.length, 1);
+  assert.equal((base + "No polyps.").slice(m[0].start, m[0].end), "No polyps.");
+});
+test("starter preferences are all suggestion-only (they touch numbers, never auto)", () => {
+  assert.ok(STARTER_PREFERENCES.length > 0);
+  for (const p of STARTER_PREFERENCES) assert.equal(isSafePreference(p.from_text, p.to_text), false, `${p.from_text}→${p.to_text}`);
+  // Counts as words and proper Roman node levels are both present.
+  assert.ok(STARTER_PREFERENCES.some((p) => p.from_text === "4 bits" && p.to_text === "Four bits"));
+  assert.ok(STARTER_PREFERENCES.some((p) => p.from_text === "level 2" && p.to_text === "Level II"));
+  assert.ok(STARTER_PREFERENCES.some((p) => p.to_text === "Level III"));
+  // Never offers lowercase "ll"/"lll" as the result.
+  assert.ok(!STARTER_PREFERENCES.some((p) => /\bll+\b/i.test(p.to_text)));
+});
+test("starter candidates are offered, marked starter, and drop ones the lab already decided", () => {
+  const all = starterCandidates([], []);
+  assert.ok(all.length === STARTER_PREFERENCES.length);
+  assert.ok(all.every((c) => c.starter === true && c.auto === false && c.status === "suggested"));
+  assert.ok(all.every((c) => c.occurrences === undefined));
+  // A decided one is left out; so is one already a learned candidate.
+  const minusDecided = starterCandidates([{ from_text: "4 bits", to_text: "Four bits" }], []);
+  assert.ok(!minusDecided.some((c) => c.from_text === "4 bits"));
+  const minusLearned = starterCandidates([], [{ from_text: "level 2", to_text: "Level II" }]);
+  assert.ok(!minusLearned.some((c) => c.from_text === "level 2"));
 });
 
 /* ------------------------------------------------------------------ */

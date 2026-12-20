@@ -201,6 +201,64 @@ export function findMishearings(rules: Mishearing[], text: string, from = 0): Mi
   return out;
 }
 
+export type InvertedFindingMatch = { start: number; end: number; current_text: string; suggested_text: string; reason: string };
+
+/** A lone negative starts with one of these. Longer phrases are listed first. */
+const NEG_START = /^(no evidence of|negative for|free of|without|absent|not|no)\b/i;
+
+/**
+ * A short negative finding dictated on its own ("No polyps."). Speech-to-text
+ * sometimes turns a finding into its opposite or drops a word, so a lone
+ * negative is worth a second look. Fires only when the whole new text (from
+ * `from`) is a single short negative sentence — not a negative inside a longer
+ * description. A known case (e.g. polyps → pseudopolyps) is offered as a
+ * concrete alternative; any other lone negative is flagged confirm-only. Never
+ * changes the text automatically.
+ */
+export function invertedFindingSuggestions(
+  rules: { trigger: string; suggestion: string; reason: string }[],
+  text: string,
+  from = 0,
+  /** Standard negatives that are known-good and never worth a generic flag (regex sources). */
+  knownGood: string[] = []
+): InvertedFindingMatch[] {
+  const tail = text.slice(from);
+  const trimmed = tail.trim();
+  if (!trimmed) return [];
+  // One sentence only (a single trailing full stop is fine).
+  const sentences = trimmed.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
+  if (sentences.length !== 1) return [];
+  const sentence = sentences[0];
+  const body = sentence.replace(/[.!?]+$/, "").trim();
+  const wordCount = body.split(/\s+/).filter(Boolean).length;
+  if (!NEG_START.test(body) || wordCount < 1 || wordCount > 5) return [];
+  const at = tail.indexOf(sentence);
+  if (at < 0) return [];
+  const start = from + at;
+  const end = start + sentence.length;
+  const hasStop = /[.!?]$/.test(sentence);
+  for (const rule of rules) {
+    if (new RegExp(rule.trigger, "i").test(body)) {
+      const suggested = hasStop ? `${rule.suggestion}.` : rule.suggestion;
+      if (suggested === sentence) continue;
+      return [{ start, end, current_text: sentence, suggested_text: suggested, reason: rule.reason }];
+    }
+  }
+  // A standard, expected negative ("No atypia.", "No evidence of malignancy.")
+  // is known-good — don't flag it, or every normal report would light up.
+  if (knownGood.some((p) => new RegExp(p, "i").test(sentence))) return [];
+  return [
+    {
+      start,
+      end,
+      current_text: sentence,
+      suggested_text: sentence,
+      reason:
+        "Speech-to-text can turn a finding into its opposite or drop a word. This whole recording is one short negative — please confirm it's right, or re-record.",
+    },
+  ];
+}
+
 /** A lab_examples / lab_edits row, with its case's test flag when the database has one. */
 export type LearningRow = { lab_id?: string; cases?: { is_test?: boolean } | { is_test?: boolean }[] | null; [k: string]: unknown };
 

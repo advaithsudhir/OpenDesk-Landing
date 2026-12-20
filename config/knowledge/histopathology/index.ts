@@ -208,10 +208,24 @@ export const SCRIPT_FIXES: Record<string, string> = {
   "टीएएच": "TAH",
 };
 
+/**
+ * Polyp-family and "pseudo-" vocabulary. Easy for speech-to-text to mishear or
+ * drop: a lone "no polyps" can be "pseudopolyps". Listed as keyterms (so STT
+ * listens for them) and in the Cleaner's reference vocabulary (so they're
+ * spelled right). They are never added to a report on their own.
+ */
+export const POLYP_TERMS = [
+  "polyp", "polyps", "polypoid", "polypoidal", "polypectomy",
+  "pseudopolyp", "pseudopolyps", "inflammatory polyp", "hyperplastic polyp",
+  "adenomatous polyp", "sessile polyp", "pedunculated polyp",
+  "pseudomembrane", "pseudostratified", "pseudocyst",
+];
+
 export function packKeyterms(): string[] {
   return [
     ...["bit", "bits", "firm", "cassette", "cassettes", "formalin", "cores", "linear", "cystic", "excision"],
     ...["toe", "finger", "great toe", "thumb", "nail bed", "left", "right"],
+    ...POLYP_TERMS,
     ...ABBREVIATIONS.flatMap((a) => [a.short, a.full]),
     ...SPECIMEN_TYPES.map((s) => s.type),
     ...MICROSCOPY_PHRASES.filter((p) => p.split(" ").length <= 3),
@@ -231,7 +245,7 @@ export function referenceVocabulary() {
     specimenTypes: uniq(SPECIMEN_TYPES.flatMap((s) => [s.type, ...s.aliases])),
     sites: uniq([...SITES.flatMap((s) => s.aliases), ...LATERALITY]),
     grossing: uniq(GROSSING_PHRASES),
-    microscopy: uniq(MICROSCOPY_PHRASES),
+    microscopy: uniq([...MICROSCOPY_PHRASES, ...POLYP_TERMS]),
     diagnoses: uniq(Object.values(DIAGNOSES_BY_SITE).flat()),
   };
 }

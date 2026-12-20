@@ -28,7 +28,7 @@ import {
   type CleanerSectionInput,
 } from "./prompts";
 import { detectSpecimen } from "../../config/knowledge/histopathology";
-import { findMishearings, formatExamples, pickExamples } from "./labLearning";
+import { findMishearings, formatExamples, invertedFindingSuggestions, pickExamples } from "./labLearning";
 import { fitsSection, isGrossMicroSwap } from "./sectionFit";
 import { applyLabPreferences, suggestPreferences, type AppliedPreference } from "./preferences";
 import { segmentTranscript, withoutHint, type Segment } from "./segment";
@@ -538,6 +538,22 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
     // Known sound-alike mistakes ("but measuring" → "bit measuring"): suggestions,
     // even when speech-to-text was confident.
     for (const m of findMishearings(rt.commonMishearings, text, base.length)) {
+      if (suggestions.some((o) => m.start < o.end && m.end > o.start)) continue;
+      suggestions.push({
+        id: newSuggestionId(),
+        section_key: key,
+        start: m.start,
+        end: m.end,
+        current_text: m.current_text,
+        suggested_text: m.suggested_text,
+        kind: "possible_mishearing",
+        reason: m.reason,
+        confidence: "medium",
+      });
+    }
+    // A lone short negative ("No polyps.") may be a speech-to-text inversion:
+    // flag it for a look (concrete alternative when we know one).
+    for (const m of invertedFindingSuggestions(rt.invertibleFindings ?? [], text, base.length, rt.negativeFindings?.patterns ?? [])) {
       if (suggestions.some((o) => m.start < o.end && m.end > o.start)) continue;
       suggestions.push({
         id: newSuggestionId(),

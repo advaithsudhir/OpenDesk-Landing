@@ -36,6 +36,14 @@ export type Mishearing = {
   reason: string;
 };
 
+/**
+ * A short negative finding that, said on its own, may be a speech-to-text
+ * inversion or drop. `trigger` (a case-insensitive regex) spots a known case
+ * with a concrete alternative to offer; other lone negatives are flagged as a
+ * confirm-only suggestion. Never changes the text automatically.
+ */
+export type InvertibleFinding = { trigger: string; suggestion: string; reason: string };
+
 export type ReportType = {
   id: string;
   name: string;
@@ -55,6 +63,8 @@ export type ReportType = {
   sttSectionContext?: Record<string, string>;
   /** Known sound-alike mistakes, turned into suggestions by code. */
   commonMishearings: Mishearing[];
+  /** Lone short negatives speech-to-text may have inverted or dropped. */
+  invertibleFindings?: InvertibleFinding[];
   /**
    * Short negative findings ("No atypia.", "No evidence of malignancy.")
    * belong in `section` unless said under the `unlessUnder` heading.
