@@ -1,24 +1,25 @@
-// Scores a fresh pipeline run against the doctor's final text, per section.
-// Used by scripts/eval-lab.mjs. Pure; reuses the diff from analyze.ts.
+// Scores a fresh pipeline run, per section. Used by scripts/eval-lab.mjs.
+// Pure; reuses the diff from analyze.ts and the app's own code checks.
 //
-// "Serious" means a meaning change between what the pipeline produced and
-// what the doctor settled on: a lost/added negation or side, a changed
-// number/measurement, or text the pipeline invented (words in its output
-// that weren't heard and the doctor removed).
+// Two different things are measured, and kept apart:
+//
+//  - status / wordsChanged: the fresh output vs the doctor's FINAL text —
+//    how much the doctor (and the pipeline together) ended up differing.
+//    This includes the doctor's own style edits, so it is NOT a pipeline
+//    error rate.
+//
+//  - serious: PIPELINE faults only — what the pipeline changed from what was
+//    HEARD. Computed with runReportChecks(heard, fresh), the same safety net
+//    the app runs (so spelled numbers, Roman numerals and number formatting
+//    are already handled and don't count), plus "invented": a run of words in
+//    the output that weren't heard at all. A lost/added negation or side, a
+//    changed measurement, a non-English slip, or invented text each count.
 
-import { diffWords, formatOnly, norm, tokens, wordsChanged } from "./analyze";
+import { runReportChecks } from "../../reportChecks";
+import { formatOnly, norm, tokens, wordsChanged } from "./analyze";
 
-const NEGATION = /\b(no|not|nil|without|absent|negative|none|neither|nor|free of)\b/gi;
-const LATERALITY = /\b(left|right|bilateral|unilateral|lt|rt)\b/gi;
-
-const words = (s: string) => tokens(s).map(norm).filter(Boolean);
-const countOf = (s: string, re: RegExp) => (s.match(re) ?? []).length;
-const sides = (s: string) =>
-  (s.match(LATERALITY) ?? []).map((w) => w.toLowerCase().replace(/^lt$/, "left").replace(/^rt$/, "right")).sort().join(",");
-const numbersIn = (s: string) => (s.match(/\d+(?:\.\d+)?/g) ?? []).map(Number);
-
-export type SeriousKind = "negation" | "laterality" | "number" | "invented";
-export type SeriousError = { kind: SeriousKind; from: string; to: string };
+export type SeriousKind = "number" | "negation" | "laterality" | "critical" | "script" | "invented";
+export type SeriousError = { kind: SeriousKind; detail: string };
 
 export type ReRunSection = {
   section: string;
@@ -27,33 +28,45 @@ export type ReRunSection = {
   serious: SeriousError[];
 };
 
-/** Scores one section: the pipeline's fresh output vs the doctor's final text. */
+const CHECK_KIND: Record<string, SeriousKind> = {
+  NUMBER: "number",
+  NEGATION: "negation",
+  LATERALITY: "laterality",
+  CRITICAL_TERM: "critical",
+  SCRIPT: "script",
+};
+
+const words = (s: string) => tokens(s || "").map(norm).filter(Boolean);
+
+/** A run of >= `min` output words in a row that weren't heard at all → invented. */
+function inventedRuns(heard: string, fresh: string, min = 4): string[] {
+  const heardSet = new Set(words(heard));
+  const fw = tokens(fresh || "");
+  const out: string[] = [];
+  let run: string[] = [];
+  const flush = () => {
+    if (run.length >= min) out.push(run.join(" "));
+    run = [];
+  };
+  for (const w of fw) {
+    const n = norm(w);
+    if (n && !heardSet.has(n)) run.push(w);
+    else flush();
+  }
+  flush();
+  return out;
+}
+
+/** Scores one section. `heard` is the transcript; `fresh` the re-run output; `final` the doctor's text. */
 export function scoreSection(section: string, heard: string, fresh: string, final: string): ReRunSection {
   const status = fresh.trim() === final.trim() ? "unchanged" : formatOnly(fresh, final) ? "format only" : "edited";
   const serious: SeriousError[] = [];
-  const heardSet = new Set(words(heard));
-  for (const h of diffWords(fresh, final)) {
-    if (countOf(h.from, NEGATION) !== countOf(h.to, NEGATION)) {
-      serious.push({ kind: "negation", from: h.from, to: h.to });
-      continue;
-    }
-    if (sides(h.from) !== sides(h.to)) {
-      serious.push({ kind: "laterality", from: h.from, to: h.to });
-      continue;
-    }
-    const nf = numbersIn(h.from);
-    const nt = numbersIn(h.to);
-    const sameValues = nf.length === nt.length && nf.every((v, i) => Math.abs(v - nt[i]) < 1e-9);
-    if ((nf.length || nt.length) && !sameValues) {
-      serious.push({ kind: "number", from: h.from, to: h.to });
-      continue;
-    }
-    // Invented: the pipeline wrote words (removed by the doctor) that weren't heard.
-    const fromWords = words(h.from);
-    if (!h.to.trim() && fromWords.length >= 2 && fromWords.filter((w) => !heardSet.has(w)).length / fromWords.length > 0.6) {
-      serious.push({ kind: "invented", from: h.from, to: h.to });
-    }
+  // Pipeline faults: what the output changed from the transcript (app's own checks).
+  for (const issue of runReportChecks(heard, fresh).issues) {
+    const kind = CHECK_KIND[issue.type];
+    if (kind) serious.push({ kind, detail: (issue.detail ?? []).join("; ") || issue.message });
   }
+  for (const run of inventedRuns(heard, fresh)) serious.push({ kind: "invented", detail: run });
   return { section, status, wordsChanged: wordsChanged(fresh, final), serious };
 }
 

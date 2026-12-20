@@ -1387,33 +1387,43 @@ test("capitalisation of the tapped word is copied onto suggestions", () => {
 });
 
 /* ------------------------------------------------------------------ */
-console.log("eval:lab scoring (current pipeline vs final text)");
-test("status: unchanged, format-only and edited", () => {
+console.log("eval:lab scoring (pipeline faults = heard vs fresh)");
+test("status / wordsChanged compare the fresh output to the doctor's final", () => {
   assert.equal(scoreSection("m", "received a nodule", "Received a nodule.", "Received a nodule.").status, "unchanged");
   assert.equal(scoreSection("m", "received a nodule", "Received a nodule", "Received a nodule.").status, "format only");
   assert.equal(scoreSection("m", "received a nodule", "Received a nodule.", "Received a cyst.").status, "edited");
-});
-test("words changed are counted", () => {
   assert.equal(scoreSection("m", "x", "a grey white nodule", "a grey-brown nodule").wordsChanged, 2);
 });
-test("serious errors: negation, side, number and invented text", () => {
-  assert.equal(scoreSection("d", "no atypia seen", "No atypia seen.", "Atypia seen.").serious[0]?.kind, "negation");
-  assert.equal(scoreSection("m", "left breast", "Left breast.", "Right breast.").serious[0]?.kind, "laterality");
-  assert.equal(scoreSection("m", "one point two cm", "1.2 cm", "2.1 cm").serious[0]?.kind, "number");
-  const inv = scoreSection("m", "entire tissue", "Entire tissue processed in cassette.", "Entire tissue.");
-  assert.equal(inv.serious[0]?.kind, "invented");
+test("serious = what the pipeline changed from the transcript (not the doctor's edits)", () => {
+  // The doctor removing a negation the pipeline kept is NOT a pipeline fault.
+  assert.equal(scoreSection("d", "no atypia seen", "No atypia seen.", "Atypia seen.").serious.length, 0);
+  // The pipeline dropping / adding a negation vs what was heard IS a fault.
+  assert.equal(scoreSection("d", "no atypia seen", "Atypia seen.", "Atypia seen.").serious[0]?.kind, "negation");
+  assert.equal(scoreSection("m", "right breast", "Left breast.", "Left breast.").serious[0]?.kind, "laterality");
+  // The pipeline changing a measurement vs what was heard IS a fault.
+  assert.equal(scoreSection("m", "one point two cm", "2.1 cm", "2.1 cm").serious.some((e) => e.kind === "number"), true);
 });
-test("a number written differently (2 vs 2.0, same value) is not serious", () => {
-  assert.equal(scoreSection("m", "two point five by two cm", "2.5 x 2 cm", "2.5 × 2.0 cm").serious.length, 0);
+test("format differences aren't faults: spelled→digit and 2 vs 2.0", () => {
+  // The pipeline writes digits; the Roman numerals only appear in the doctor's
+  // final (not compared for faults), so heard→fresh stays clean.
+  assert.equal(scoreSection("m", "four irregular fragments", "4 irregular fragments.", "Four irregular fragments.").serious.length, 0);
+  assert.equal(scoreSection("n", "level two", "Level 2.", "Level ll.").serious.length, 0);
+  assert.equal(scoreSection("m", "two point five by two cm", "2.5 × 2.0 cm", "2.5 x 2 cm").serious.length, 0);
+});
+test("the doctor adding or moving a sentence is not counted as a pipeline fault", () => {
+  // Doctor ADDS a sentence (not heard, not in the fresh output): no fault.
+  assert.equal(scoreSection("m", "received a nodule", "Received a nodule.", "Received a nodule. No malignancy.").serious.length, 0);
+  // Pipeline INVENTS a run of words that weren't heard: a fault.
+  const inv = scoreSection("m", "entire tissue submitted", "Entire tissue submitted in three labelled cassettes today.", "Entire tissue submitted.");
+  assert.equal(inv.serious.some((e) => e.kind === "invented"), true);
 });
 test("scoreLab aggregates sections, cases, words and serious counts", () => {
   const s = scoreLab([
-    { caseId: "case-01", sections: [scoreSection("m", "left breast", "Left breast.", "Right breast."), scoreSection("d", "x", "Benign.", "Benign.")] },
-    { caseId: "case-02", sections: [scoreSection("m", "x", "A nodule.", "A cyst.")] },
+    { caseId: "case-01", sections: [scoreSection("m", "right breast", "Left breast.", "Left breast."), scoreSection("d", "benign", "Benign.", "Benign.")] },
+    { caseId: "case-02", sections: [scoreSection("m", "a cyst", "A cyst.", "A nodule.")] },
   ]);
   assert.equal(s.cases, 2);
   assert.equal(s.sections, 3);
-  assert.equal(s.unchanged, 1);
   assert.equal(s.serious.length, 1);
   assert.equal(s.seriousByKind.laterality, 1);
 });

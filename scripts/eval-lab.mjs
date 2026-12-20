@@ -7,11 +7,17 @@
 // (support_lab_cases / support_case_history, allowed by the lab's admin for
 // 24 hours, every read logged and visible to them) — reads each real case's
 // stored transcript (what speech-to-text heard) and the doctor's final text.
-// It re-runs the current pipeline on each stored transcript and scores the
-// fresh output against the final text:
-//   - % of sections unchanged
-//   - words changed per case
-//   - serious errors: lost/added negation or side, changed number, invented text
+// For each section it re-runs the current pipeline on the LAST recording's
+// transcript on its own (the app runs each recording separately; joining them
+// would blame the pipeline for text it never heard as one utterance) and scores:
+//   - % of sections unchanged vs the doctor's final text
+//   - words changed per case (fresh output vs final)
+//   - serious errors — judged on what the pipeline itself did (heard → fresh):
+//     a dropped/added negation or side, a changed number, or invented text.
+//     Doctor edits to the final text are NOT counted as pipeline errors.
+//   - regressions — sections where the pipeline now produces something other
+//     than the draft it produced at dictation time (the only thing a pipeline
+//     change could have broken).
 //
 // Uses APPROVED final text when the lab has 20+ approved cases; otherwise the
 // current text (which the doctor may still change) — it says which. Shows the
@@ -27,6 +33,7 @@ import { createInterface } from "node:readline";
 import { createClient } from "@supabase/supabase-js";
 import { deidentifyDeep, leftoverIdentifiers } from "../lib/eval/deidentify.ts";
 import { scoreSection, scoreLab } from "../lib/eval/rerunScore.ts";
+import { formatOnly } from "../lib/eval/analyze.ts";
 import { runPipeline } from "../lib/pipeline/pipeline.ts";
 import { getReportType, sectionKeys } from "../config/report-types/index.ts";
 
@@ -112,12 +119,21 @@ for (const c of candidates) {
   raw.push(data);
 }
 
+// The app re-runs the pipeline once per recording, and the LAST recording is
+// what produced the draft the doctor then edited. So we score the last
+// non-undone dictation on its own — never the recordings joined together
+// (joining asks the pipeline to clean text it never saw as one utterance, and
+// blames it for the difference). We also keep that dictation's own output
+// (text_after = the stored draft "a") so we can tell a pipeline change (b≠a)
+// apart from the doctor's own edits (a and b both ≠ final c).
 const dictatedSections = (r) =>
   r.sections
     .map((s) => {
       const d = s.history.filter((h) => h.source === "dictation" && !h.undone);
-      const heard = d.map((h) => h.raw_transcript ?? "").filter(Boolean).join(" ").trim();
-      return { section_key: s.section_key, heard, final: (s.text ?? "").trim() };
+      const last = d[d.length - 1];
+      const heard = (last?.raw_transcript ?? "").trim();
+      const draft = (last?.text_after ?? "").trim();
+      return { section_key: s.section_key, heard, draft, final: (s.text ?? "").trim() };
     })
     .filter((s) => s.heard);
 
@@ -195,7 +211,14 @@ for (let i = 0; i < chosen.length; i++) {
       console.error(`  case ${i + 1} ${s.section_key}: pipeline failed (${err?.message ?? err}) — skipped`);
       continue;
     }
-    sections.push(scoreSection(s.section_key, s.heard, fresh, s.final));
+    const sc = scoreSection(s.section_key, s.heard, fresh, s.final);
+    // Regression = the pipeline now produces something other than the draft it
+    // produced at dictation time (beyond pure formatting). b≠a with the same
+    // input is the only thing Rounds A/B could have broken.
+    sc.fresh = fresh;
+    sc.draft = s.draft;
+    sc.regressed = Boolean(s.draft) && !formatOnly(s.draft, fresh);
+    sections.push(sc);
     done++;
     process.stdout.write(`\r  re-run ${done}/${sectionCount} sections…`);
   }
@@ -205,6 +228,9 @@ process.stdout.write("\n");
 await supabase.auth.signOut();
 
 const summary = scoreLab(scored.map((c) => ({ caseId: c.caseId, sections: c.sections })));
+const regressions = scored.flatMap((c) =>
+  c.sections.filter((s) => s.regressed).map((s) => ({ caseId: c.caseId, section: s.section, draft: s.draft, fresh: s.fresh }))
+);
 
 // --- Real cost from token usage ---------------------------------------------
 const tok = usage.reduce(
@@ -234,15 +260,20 @@ const out = deidentifyDeep(
       wordsPerCase: Number(summary.wordsPerCase.toFixed(1)),
       serious: summary.serious.length,
       seriousByKind: summary.seriousByKind,
+      regressions: regressions.length,
     },
     serious: summary.serious,
+    regressions,
     cases: scored.map((c) => ({
       id: c.caseId,
       sections: c.heardFinalFresh.map((hff, j) => ({
         section_key: hff.section_key,
         heard: hff.heard,
+        draft: hff.draft,
+        fresh: c.sections[j]?.fresh ?? null,
         final: hff.final,
         status: c.sections[j]?.status ?? "skipped",
+        regressed: c.sections[j]?.regressed ?? false,
         wordsChanged: c.sections[j]?.wordsChanged ?? null,
       })),
     })),
@@ -261,6 +292,7 @@ console.log(`Cases: ${summary.cases}   Sections scored: ${summary.sections}`);
 console.log(`Sections unchanged: ${summary.unchanged} (${summary.unchangedPct.toFixed(1)}%)   format-only: ${summary.formatOnly}`);
 console.log(`Words changed per case: ${summary.wordsPerCase.toFixed(1)}`);
 console.log(`Serious errors: ${summary.serious.length}${summary.serious.length ? `  (${Object.entries(summary.seriousByKind).map(([k, n]) => `${k}: ${n}`).join(", ")})` : ""}`);
+console.log(`Regressions (pipeline output now differs from the draft it made at dictation time): ${regressions.length}`);
 console.log(
   `\nTokens: ${tok.in} in (+${tok.cacheRead} cached read, ${tok.cacheWrite} cached write), ${tok.out} out.` +
     `  Estimated cost ≈ ₹${estInr.toFixed(0)} ($${(estInr / INR_PER_USD).toFixed(2)}).`
