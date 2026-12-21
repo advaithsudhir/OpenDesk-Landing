@@ -80,6 +80,7 @@ export default function CasePreview() {
     id: i === 0 ? "c-test" : `c-${i}`,
     biopsy_no: b,
     specimen_label: ["Toe", "Gall bladder", "Appendix", "Skin"][i],
+    report_type: "histopathology",
     status: ["to_review", "pending_micro", "sent", "to_review"][i],
     created_at: now,
     filled: [5, 3, 5, 5][i],

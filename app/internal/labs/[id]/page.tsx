@@ -37,6 +37,7 @@ type Detail = {
   };
   members: Member[];
   checklist: Record<"invited" | "first_login" | "first_dictation" | "first_approved" | "first_email", string | null>;
+  cases_this_month_by_type: { report_type: string; name: string | null; cases: number }[];
   support_access_until: string | null;
 };
 
@@ -131,6 +132,16 @@ export default async function InternalLabPage({ params }: { params: Promise<{ id
                 <th>Glossary / templates</th>
                 <td>
                   {l.glossary_terms} words / {l.templates} templates
+                </td>
+              </tr>
+              <tr>
+                <th>Cases this month</th>
+                <td>
+                  {d.cases_this_month_by_type.length === 0
+                    ? "—"
+                    : d.cases_this_month_by_type
+                        .map((t) => `${t.name ?? t.report_type}: ${t.cases}`)
+                        .join(" · ")}
                 </td>
               </tr>
             </tbody>

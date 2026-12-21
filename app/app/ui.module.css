@@ -1291,6 +1291,19 @@ button.row {
   background: rgba(120, 120, 128, 0.16);
 }
 
+.typeBadge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  vertical-align: middle;
+  color: var(--accent, #2563eb);
+  background: rgba(37, 99, 235, 0.12);
+}
+
 /* Top bar: the OpenDesk logo, then the lab's name. */
 .appBrand {
   display: inline-flex;

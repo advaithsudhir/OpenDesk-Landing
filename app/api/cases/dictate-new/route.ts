@@ -41,7 +41,7 @@ export async function POST(request: Request) {
     const lab = await loadLabContext(supabase, labId, reportType.id);
     if (lab.paused) throw new HttpError(403, PAUSED_MESSAGE);
 
-    const stt = await transcribe(bytes, mimeType, sttTerms(lab), reportType.sttContext);
+    const stt = await transcribe(bytes, mimeType, sttTerms(lab, [], reportType), reportType.sttContext);
     usage = [stt.usage];
     const result = await runPipeline({
       transcript: stt.transcript,
@@ -63,6 +63,7 @@ export async function POST(request: Request) {
         .from("cases")
         .select("id", { count: "exact", head: true })
         .eq("lab_id", labId)
+        .eq("report_type", reportType.id)
         .eq("biopsy_no", number);
       if (!error) alreadyExists = (count ?? 0) > 0;
     }
@@ -81,6 +82,7 @@ export async function POST(request: Request) {
       draft_id: draftId,
       draft_token: draftToken,
       report_type: reportType.id,
+      patient_removed: !!result.patientRemoved,
       biopsy: {
         number,
         spoken: result.biopsy.spoken,

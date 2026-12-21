@@ -1,5 +1,7 @@
-import { MISHEARINGS } from "../knowledge/histopathology";
+import { detectSpecimen, MISHEARINGS, packKeyterms, referenceVocabulary } from "../knowledge/histopathology";
 import type { ReportType } from "./types";
+
+const ref = referenceVocabulary();
 
 /** Words that start a specimen description ("core biopsy", "excision of …"). */
 const SPECIMEN_STARTS = [
@@ -12,6 +14,7 @@ const SPECIMEN_STARTS = [
 export const histopathology: ReportType = {
   id: "histopathology",
   name: "Histopathology",
+  shortName: "Histo",
   reportNoun: "histopathology report",
 
   sections: [
@@ -112,6 +115,23 @@ export const histopathology: ReportType = {
       reason:
         'A lone "No polyps" is easy to mishear — "pseudopolyps" sounds almost the same. Please confirm which was dictated.',
     },
+  ],
+
+  numberLabel: "Biopsy number",
+  numberHint: "e.g. B997/26",
+  reportLayout: "stacked",
+  sttKeyterms: packKeyterms(),
+  detectContext: detectSpecimen,
+  segmenterReference: [
+    { title: "specimen types (nature_of_specimen)", words: ref.specimenTypes },
+    { title: "grossing phrases (macroscopy)", words: ref.grossing },
+    { title: "microscopy phrases", words: ref.microscopy },
+  ],
+  cleanerReference: [
+    { title: "sites and position words", words: ref.sites },
+    { title: "grossing phrases", words: ref.grossing },
+    { title: "microscopy phrases", words: ref.microscopy },
+    { title: "diagnosis names", words: ref.diagnoses },
   ],
 
   negativeFindings: {

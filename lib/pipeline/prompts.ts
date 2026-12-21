@@ -7,7 +7,6 @@
 // nothing per-call goes in.
 
 import * as z from "zod/v4";
-import { referenceVocabulary } from "../../config/knowledge/histopathology";
 import { sectionKeys, type ReportType } from "../../config/report-types";
 import { templateBlanks } from "../../reportChecks";
 import { BIOPSY, NOT_PLACED } from "./assign";
@@ -64,13 +63,30 @@ export function segmenterLabContext(rt: ReportType, lab: LabContext): string {
     ...clues,
     templateBlock,
     "REFERENCE (shared knowledge pack; for recognising text only):",
-    `- specimen types (nature_of_specimen): ${ref.specimenTypes.join(", ")}`,
-    `- grossing phrases (macroscopy): ${ref.grossing.join(", ")}`,
-    `- microscopy phrases: ${ref.microscopy.join(", ")}`,
+    ...referenceLines(rt.segmenterReference),
   ].join("\n");
 }
 
-const ref = referenceVocabulary();
+/** Reference-vocabulary lines "- title: words", skipping empty groups. */
+function referenceLines(groups: { title: string; words: string[] }[] | undefined): string[] {
+  return (groups ?? []).filter((g) => g.words.length).map((g) => `- ${g.title}: ${g.words.join(", ")}`);
+}
+
+/** The lab's and the type's canonical wordings, for the Cleaner's standard-wording rule. */
+function standardWordingBlock(rt: ReportType, lab: LabContext): string[] {
+  const phrases = [...(rt.standardPhrases ?? []), ...(lab.standardPhrases ?? [])];
+  if (!phrases.length) return [];
+  const bySection = new Map<string, string[]>();
+  for (const p of phrases) {
+    const key = p.section ?? "any section";
+    bySection.set(key, [...(bySection.get(key) ?? []), p.text]);
+  }
+  return [
+    "",
+    'STANDARD WORDING (use the lab\'s exact phrase when a dictated sentence means EXACTLY the same — same findings, same qualifiers, same negations. Record each such swap as a change with type "standard_wording". If anything differs, or you are unsure, keep the doctor\'s words and raise a \'term\' suggestion instead. Never drop, add or change a qualifier or finding):',
+    ...[...bySection.entries()].flatMap(([section, texts]) => [`=== ${section} ===`, ...texts.map((t) => `- "${t}"`)]),
+  ];
+}
 
 /** What the Segmenter must know about the case it is dictating into. */
 export type CaseStage = { filled: string[]; offLimits: string[] };
@@ -148,12 +164,10 @@ export function cleanerLabContext(rt: ReportType, lab: LabContext): string {
     "",
     "THIS LAB'S USUAL EDITS (changes its doctors made to the AI draft more than once; suggest the same change when the same words appear):",
     ...(lab.editRules?.length ? lab.editRules.map((r) => `- "${r.from}" → "${r.to}" (${r.count}×)`) : ["none"]),
+    ...standardWordingBlock(rt, lab),
     "",
     "REFERENCE VOCABULARY (shared knowledge pack; for recognising and spelling words only — never add a word or finding from it):",
-    `- sites and position words: ${ref.sites.join(", ")}`,
-    `- grossing phrases: ${ref.grossing.join(", ")}`,
-    `- microscopy phrases: ${ref.microscopy.join(", ")}`,
-    `- diagnosis names: ${ref.diagnoses.join(", ")}`,
+    ...referenceLines(rt.cleanerReference),
   ].join("\n");
 }
 

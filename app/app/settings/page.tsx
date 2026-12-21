@@ -2,7 +2,9 @@ import { canEditContent, getAppContext } from "@/lib/app/context";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { aggregateEditRules } from "@/lib/pipeline/labLearning";
 import { candidatePreferences, starterCandidates, type PrefKind } from "@/lib/pipeline/preferences";
+import { REPORT_TYPES } from "@/config/report-types";
 import type { WeekStat } from "../components/AccuracyOverTime";
+import type { RTInfo, StandardPhraseRow } from "../components/ReportTypesSection";
 import NoLab from "../components/NoLab";
 import SettingsScreen from "../components/SettingsScreen";
 
@@ -66,6 +68,30 @@ export default async function SettingsPage() {
   // Accuracy over time (counts only; the function allows members and staff).
   const { data: weekly } = await supabase.rpc("lab_weekly_stats", { p_lab_id: lab.id, p_weeks: 12 });
 
+  // Report types (for visibility, labels and per-type settings) and the lab's
+  // standard phrases. The table may not exist before its migration — tolerate it.
+  const { data: phraseRows } = await supabase
+    .from("lab_standard_phrases")
+    .select("id, report_type, section_key, text")
+    .eq("lab_id", lab.id)
+    .order("created_at");
+  const phrases = (phraseRows ?? []) as StandardPhraseRow[];
+  // Offer a label override for each type's review sections (the ones shown on
+  // the case page), e.g. Diagnosis → Impression.
+  const rtTypes: RTInfo[] = Object.values(REPORT_TYPES).map((rt) => {
+    const optional = new Set(rt.optionalSections ?? []);
+    return {
+      id: rt.id,
+      name: rt.name,
+      isSmear: rt.numberFormat === "smear",
+      sections: [...rt.sections]
+        .sort((a, b) => a.order - b.order)
+        .filter((s) => !optional.has(s.key))
+        .map((s) => ({ key: s.key, label: s.label })),
+    };
+  });
+  const smearSettings = (lab.type_settings?.peripheral_smear ?? {}) as Record<string, unknown>;
+
   // "*": works before and after the onboarding migration (invites, deactivation).
   const { data: memberRows } = await supabase.from("lab_members").select("*").eq("lab_id", lab.id).order("full_name");
   const members = (memberRows ?? []).filter((m) => !m.deactivated_at);
@@ -115,6 +141,10 @@ export default async function SettingsPage() {
           glossary: [...lab.glossary].sort((a, b) => a.localeCompare(b)),
           heading_words: lab.heading_words,
           test_biopsy_numbers: lab.test_biopsy_numbers,
+          hidden_report_types: lab.hidden_report_types ?? [],
+          section_labels: lab.section_labels ?? {},
+          smear_year_digits: smearSettings.year_digits === 4 ? 4 : 2,
+          note_on_abnormal: smearSettings.note_default_on_abnormal !== false,
         }}
         members={members.map((m) => {
           const pending = !!m.invited_at && !m.accepted_at;
@@ -151,6 +181,7 @@ export default async function SettingsPage() {
           })),
         }}
         weeklyStats={(weekly ?? []) as WeekStat[]}
+        reportTypes={{ types: rtTypes, phrases }}
       />
     </>
   );

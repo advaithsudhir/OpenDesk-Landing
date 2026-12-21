@@ -79,7 +79,7 @@ export async function POST(request: Request) {
     // Help speech-to-text with the section being dictated and words already
     // in this case's other sections.
     const sttSection = sectionKey ?? currentSection;
-    const stt = await transcribe(bytes, mimeType, sttTerms(lab, caseKeyterms(existing)), sttContextFor(reportType, sttSection));
+    const stt = await transcribe(bytes, mimeType, sttTerms(lab, caseKeyterms(existing), reportType), sttContextFor(reportType, sttSection));
     usage = [stt.usage];
 
     const result = await runPipeline({
@@ -119,6 +119,7 @@ export async function POST(request: Request) {
       sections: result.sections.map(publicSection),
       // AssemblyAI failed; Deepgram transcribed this recording.
       stt_backup: !!stt.usedBackup,
+      patient_removed: !!result.patientRemoved,
       unassigned: result.unassigned,
       // If a biopsy number was said and it isn't this case's, warn the doctor.
       biopsy_heard: result.biopsy.number,

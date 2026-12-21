@@ -96,7 +96,7 @@ export async function loadLabContext(
   labId: string,
   reportType: string = "histopathology"
 ): Promise<LabContext> {
-  const [lab, templates, feedback, examples, edits, prefs] = await Promise.all([
+  const [lab, templates, feedback, examples, edits, prefs, phrases] = await Promise.all([
     supabase.from("labs").select("*").eq("id", labId).single(),
     supabase.from("section_templates").select("*").eq("lab_id", labId).order("name"),
     supabase
@@ -119,6 +119,14 @@ export async function loadLabContext(
       .eq("lab_id", labId)
       .eq("report_type", reportType)
       .eq("status", "approved")
+      .limit(200),
+    // The lab's canonical wordings for this type. Before its migration the
+    // table doesn't exist: no standard phrases yet.
+    supabase
+      .from("lab_standard_phrases")
+      .select("section_key, text")
+      .eq("lab_id", labId)
+      .eq("report_type", reportType)
       .limit(200),
   ]);
   if (lab.error || templates.error) throw new HttpError(500, "Couldn't read the lab's glossary and templates.");
@@ -150,6 +158,9 @@ export async function loadLabContext(
     examples: examples as unknown as LabExample[],
     editRules: aggregateEditRules(edits.flatMap((r) => (r.changes ?? []) as EditPair[])),
     preferences: (prefs.error ? [] : (prefs.data ?? [])) as unknown as LabPreference[],
+    standardPhrases: (phrases.error ? [] : (phrases.data ?? [])).map((p) => ({ text: String(p.text ?? ""), section: (p.section_key as string | null) ?? null })),
+    sectionLabels: (lab.data.section_labels as Record<string, string> | null) ?? {},
+    typeSettings: (lab.data.type_settings as Record<string, Record<string, unknown>> | null) ?? {},
   };
 }
 
@@ -158,8 +169,8 @@ export async function loadLabContext(
  * template phrases and glossary, then built-in anatomy words, within the
  * provider's limits (see sttTerms.ts).
  */
-export function sttTerms(lab: LabContext, priorWords: string[] = []): string[] {
-  return buildSttTerms(lab, priorWords);
+export function sttTerms(lab: LabContext, priorWords: string[] = [], rt?: ReportType): string[] {
+  return buildSttTerms(lab, priorWords, rt?.sttKeyterms);
 }
 
 /** Distinctive words from the case's already-filled sections, for this recording's keyterms. */

@@ -519,5 +519,47 @@ await test("supabase/checks/lab_examples_real_only.sql runs and finds only real 
   assert.match(again.rows.find((r) => r.lab === "Lab A").verdict, /HAS TEST CASES/);
 });
 
+console.log("Case-number uniqueness is per lab AND report type");
+await test("the same number can exist once per report type, and existing histopathology uniqueness is unchanged", async () => {
+  const smear = "aaaaaaaa-0000-0000-0000-0000000000f1";
+  const dupHisto = "aaaaaaaa-0000-0000-0000-0000000000f2";
+  // caseA is Lab A, 'A100/26', report_type 'histopathology' (the default).
+  // A smear with the SAME number in the SAME lab is allowed (different type).
+  await db.exec(
+    `insert into public.cases (id, lab_id, biopsy_no, report_type) values ('${smear}', '${id.labA}', 'A100/26', 'peripheral_smear')`
+  );
+  // Both are now findable by the number, each with its own type.
+  const found = (await db.query(
+    `select report_type from public.cases where lab_id = '${id.labA}' and biopsy_no = 'A100/26' order by report_type`
+  )).rows;
+  assert.deepEqual(found.map((r) => r.report_type), ["histopathology", "peripheral_smear"]);
+  // A second histopathology case with the same number in the same lab is still refused.
+  let refusedDup = false;
+  try {
+    await db.exec(
+      `insert into public.cases (id, lab_id, biopsy_no, report_type) values ('${dupHisto}', '${id.labA}', 'A100/26', 'histopathology')`
+    );
+  } catch {
+    refusedDup = true;
+  }
+  assert.ok(refusedDup, "a duplicate (lab, report_type, number) is rejected");
+  // A second smear with the same number is also refused.
+  let refusedDupSmear = false;
+  try {
+    await db.exec(
+      `insert into public.cases (id, lab_id, biopsy_no, report_type) values ('${dupHisto}', '${id.labA}', 'A100/26', 'peripheral_smear')`
+    );
+  } catch {
+    refusedDupSmear = true;
+  }
+  assert.ok(refusedDupSmear, "a duplicate smear number is rejected too");
+  // The same number in a DIFFERENT lab is fine (Lab B).
+  await db.exec(
+    `insert into public.cases (id, lab_id, biopsy_no, report_type) values ('bbbbbbbb-0000-0000-0000-0000000000f1', '${id.labB}', 'A100/26', 'histopathology')`
+  );
+  // Clean up so later re-reads (if any) aren't affected.
+  await db.exec(`delete from public.cases where id in ('${smear}', 'bbbbbbbb-0000-0000-0000-0000000000f1')`);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;

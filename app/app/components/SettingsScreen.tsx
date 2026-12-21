@@ -19,6 +19,7 @@ import { histopathology } from "@/config/report-types";
 import { formatWhen, SECTION_LABELS, SECTION_ORDER } from "@/lib/app/format";
 import HoldKeySetting from "./HoldKeySetting";
 import MembersSection, { type MemberRow } from "./MembersSection";
+import ReportTypesSection, { type RTInfo, type StandardPhraseRow } from "./ReportTypesSection";
 import SupportAccessSection from "./SupportAccessSection";
 import styles from "../ui.module.css";
 
@@ -36,6 +37,7 @@ export default function SettingsScreen({
   learned,
   preferences,
   weeklyStats,
+  reportTypes,
 }: {
   lab: {
     name: string;
@@ -44,6 +46,10 @@ export default function SettingsScreen({
     glossary: string[];
     heading_words: Record<string, string[]>;
     test_biopsy_numbers: string[];
+    hidden_report_types: string[];
+    section_labels: Record<string, string>;
+    smear_year_digits: 2 | 4;
+    note_on_abnormal: boolean;
   };
   members: MemberRow[];
   /** Lab admins only: OpenDesk support access. */
@@ -57,6 +63,8 @@ export default function SettingsScreen({
   /** Per-week dictation quality (counts only). */
   weeklyStats: WeekStat[];
   email: string | null;
+  /** The lab's report types (for the picker/labels) and its standard phrases. */
+  reportTypes: { types: RTInfo[]; phrases: StandardPhraseRow[] };
 }) {
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -333,6 +341,27 @@ export default function SettingsScreen({
             {!canEditGlossary && " Only doctors and admins can change these."}
           </p>
         </>
+      )}
+
+      {reportTypes.types.length > 0 && (
+        <ReportTypesSection
+          reportTypes={reportTypes.types}
+          hidden={lab.hidden_report_types}
+          sectionLabels={lab.section_labels}
+          smearYearDigits={lab.smear_year_digits}
+          noteOnAbnormal={lab.note_on_abnormal}
+          phrases={reportTypes.phrases}
+          isAdmin={isAdmin}
+          canEdit={canEditGlossary}
+          onError={(m) => {
+            setError(m);
+            setSaved(null);
+          }}
+          onSaved={(m) => {
+            setSaved(m);
+            setError(null);
+          }}
+        />
       )}
 
       <h2 className={styles.groupLabel}>Accuracy over time</h2>

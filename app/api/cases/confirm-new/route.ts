@@ -38,12 +38,14 @@ export async function POST(request: Request) {
     const biopsyNo = body.biopsy_no.trim();
     if (!biopsyNo) throw new HttpError(400, "A biopsy number is required.");
 
+    const reportType = draft.report_type ?? "histopathology";
     const { count } = await supabase
       .from("cases")
       .select("id", { count: "exact", head: true })
       .eq("lab_id", draft.lab_id)
+      .eq("report_type", reportType)
       .eq("biopsy_no", biopsyNo);
-    if ((count ?? 0) > 0) throw new HttpError(409, `Biopsy number ${biopsyNo} already exists.`);
+    if ((count ?? 0) > 0) throw new HttpError(409, `${biopsyNo} already exists.`);
 
     const corrections = (body.corrections ?? {}) as Record<string, string>;
     const dictated = new Set(draft.sections.map((s) => s.section_key));
@@ -65,7 +67,7 @@ export async function POST(request: Request) {
       p_specimen_label: specimenLabel || null,
       p_sections: toSectionPayload(draft.sections, corrections),
       p_unplaced: draft.unassigned,
-      p_report_type: draft.report_type ?? "histopathology",
+      p_report_type: reportType,
     });
     if (error) throw error;
 

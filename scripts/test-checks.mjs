@@ -6,10 +6,11 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { histopathology, REPORT_TYPES, sectionKeys, sttContextFor } from "../config/report-types/index.ts";
+import { histopathology, peripheralSmear, REPORT_TYPES, sectionKeys, sttContextFor } from "../config/report-types/index.ts";
 import { checkTemplateUse, fillTemplate, isFillerOnly, normaliseDimensions, runReportChecks, findNonLatin } from "../reportChecks.ts";
 import { MISSING_REASON, resolveAssignments } from "../lib/pipeline/assign.ts";
-import { findBiopsyNumber, isBiopsyLeadOnly, removeWordSequence, spokenToId } from "../lib/pipeline/biopsy.ts";
+import { findBiopsyNumber, formatSmearNumber, isBiopsyLeadOnly, removeWordSequence, spokenToId } from "../lib/pipeline/biopsy.ts";
+import { stripPatientLead } from "../lib/pipeline/patientDetails.ts";
 import { segmentTranscript, withoutHint } from "../lib/pipeline/segment.ts";
 import { cleanSpecimenLabel, labelIsAutomatic, specimenLabelFrom } from "../lib/pipeline/specimen.ts";
 import { buildSttTerms, estimateTokens, MAX_TERM_TOKENS, MAX_TERMS } from "../lib/pipeline/sttTerms.ts";
@@ -19,7 +20,7 @@ import { renderReview, REVIEW_PATH } from "./build-knowledge-review.mjs";
 import { BACKUP_MARK, transcribe } from "../lib/pipeline/stt.ts";
 import { loadLabContext } from "../lib/pipeline/server.ts";
 import { levelFromRms, NoSoundWatch } from "../lib/app/micLevel.ts";
-import { buildReportEmail, reportSections, reportSectionsHtml, reportSectionsText, reportSubject } from "../lib/report/email.ts";
+import { buildReportEmail, reportSections, reportSectionsHtml, reportSectionsHtmlTwoColumn, reportSectionsText, reportSubject } from "../lib/report/email.ts";
 import { sendIdempotencyKey, sendReport } from "../lib/report/send.ts";
 import { checkDemoRequest, demoRequestEmail, DEMO_REQUEST_TO, RateLimiter } from "../lib/site/demoRequest.ts";
 import { fitsSection, isGrossMicroSwap } from "../lib/pipeline/sectionFit.ts";
@@ -67,8 +68,9 @@ test("every section has headings and meaning clues; groups cover every section o
   }
   assert.deepEqual(histopathology.groups.flatMap((g) => g.keys).sort(), sectionKeys(histopathology).sort());
 });
-test("the database seed (20261206 migration) matches the config", () => {
-  const sql = readFileSync(fileURLToPath(new URL("../supabase/migrations/20261206000000_pipeline_v2.sql", import.meta.url)), "utf8");
+test("the database seed (migrations) matches the config", () => {
+  const dir = fileURLToPath(new URL("../supabase/migrations/", import.meta.url));
+  const sql = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort().map((f) => readFileSync(dir + f, "utf8")).join("\n");
   const seeded = [...sql.matchAll(/\('(\w+)', '(\w+)', '([^']+)', (\d+)\)/g)].map((m) => ({ type: m[1], key: m[2], label: m[3], order: Number(m[4]) }));
   for (const rt of Object.values(REPORT_TYPES)) {
     const fromDb = seeded.filter((r) => r.type === rt.id).map(({ key, label, order }) => ({ key, label, order }));
@@ -1483,6 +1485,152 @@ test("scoreLab aggregates sections, cases, words and serious counts", () => {
   assert.equal(s.sections, 3);
   assert.equal(s.serious.length, 1);
   assert.equal(s.seriousByKind.laterality, 1);
+});
+
+/* ------------------------------------------------------------------ */
+console.log("Peripheral smear report type");
+test("peripheral_smear has the 5 sections in order, diagnosis bold", () => {
+  assert.deepEqual(sectionKeys(peripheralSmear), ["rbcs", "wbcs", "platelets", "diagnosis", "note"]);
+  assert.equal(peripheralSmear.sections.find((s) => s.key === "diagnosis").bold, true);
+  assert.equal(peripheralSmear.numberLabel, "P Smear No.");
+  assert.equal(peripheralSmear.numberFormat, "smear");
+  assert.equal(peripheralSmear.reportLayout, "two_column");
+  assert.equal(peripheralSmear.stripPatientLead, true);
+});
+test("peripheral_smear is registered and findable", () => {
+  assert.equal(REPORT_TYPES.peripheral_smear, peripheralSmear);
+});
+test("normalFill covers RBCs, WBCs, platelets and diagnosis, but not the note", () => {
+  assert.deepEqual(Object.keys(peripheralSmear.normalFill).sort(), ["diagnosis", "platelets", "rbcs", "wbcs"]);
+  assert.ok(!("note" in peripheralSmear.normalFill));
+  assert.ok(peripheralSmear.normalFill.rbcs.includes("normocytic and normochromic"));
+});
+test("the note is an optional section, never filled by the pipeline", () => {
+  assert.deepEqual(peripheralSmear.optionalSections, ["note"]);
+});
+test("per-section speech-to-text context differs by section", () => {
+  assert.match(sttContextFor(peripheralSmear, "rbcs"), /red blood cell morphology/i);
+  assert.match(sttContextFor(peripheralSmear, "wbcs"), /reactive or atypical/i);
+  assert.equal(sttContextFor(peripheralSmear, null), peripheralSmear.sttContext);
+});
+
+console.log("formatSmearNumber");
+test("spoken 'PBF 361 slash 26' becomes 'PBF 361/26'", () => {
+  assert.equal(formatSmearNumber("PBF 361 slash 26"), "PBF 361/26");
+});
+test("accepts 'PBF 361/26' and 'PBF 361/2026', two-digit year by default", () => {
+  assert.equal(formatSmearNumber("PBF 361/26"), "PBF 361/26");
+  assert.equal(formatSmearNumber("PBF 361/2026"), "PBF 361/26");
+});
+test("four-digit year setting writes the full year", () => {
+  assert.equal(formatSmearNumber("PBF 361/26", 4), "PBF 361/2026");
+  assert.equal(formatSmearNumber("PBF 361/2026", 4), "PBF 361/2026");
+});
+test("empty number is null", () => {
+  assert.equal(formatSmearNumber(""), null);
+  assert.equal(formatSmearNumber(null), null);
+});
+
+console.log("stripPatientLead (patient identity never reaches AI, storage or logs)");
+test("removes a leading name / age / sex line", () => {
+  const r = stripPatientLead("Anaka, 9-year-old female child. RBC cells are normochromic and normocytic.");
+  assert.equal(r.removed, true);
+  assert.ok(!/anaka/i.test(r.text), "the name is gone");
+  assert.match(r.text, /^RBC cells/);
+});
+test("removes an age/sex slash lead like '9/F'", () => {
+  const r = stripPatientLead("9/F. Platelets are adequate.");
+  assert.equal(r.removed, true);
+  assert.match(r.text, /^Platelets/);
+});
+test("a real finding is never removed (no age, no sex)", () => {
+  const r = stripPatientLead("No blast cells seen. Platelets adequate.");
+  assert.equal(r.removed, false);
+  assert.equal(r.text, "No blast cells seen. Platelets adequate.");
+});
+test("a lone bare name is too risky to strip on its own", () => {
+  const r = stripPatientLead("Ramesh Kumar. RBCs normocytic.");
+  assert.equal(r.removed, false);
+});
+
+console.log("smear safety terms are checked like critical terms");
+test("a smear qualifier ('reactive') is guarded only when passed as a safety term", () => {
+  // "reactive" is not a built-in critical word, so without the smear safety
+  // terms dropping it is not flagged...
+  assert.equal(runReportChecks("many reactive lymphocytes", "Many lymphocytes.", "").ok, true);
+  // ...but with the smear safety terms it is.
+  const res = runReportChecks("many reactive lymphocytes", "Many lymphocytes.", "", peripheralSmear.safetyTerms);
+  assert.equal(res.ok, false);
+  assert.ok(res.issues.some((i) => /reactive/i.test(JSON.stringify(i))), "the dropped 'reactive' is reported");
+});
+test("a numbered diagnosis list is not flagged as changed numbers", () => {
+  // "1." / "2." are list markers, not measurements dictated by the doctor.
+  const res = runReportChecks(
+    "peripheral smear showing mild leukocytosis and relative lymphocytosis",
+    "1. Mild leukocytosis.\n2. Relative lymphocytosis.",
+    "",
+    peripheralSmear.safetyTerms
+  );
+  assert.ok(!res.issues.some((i) => i.type === "NUMBER"), "no spurious NUMBER issue from list markers");
+});
+test("a real measurement change is still caught alongside list markers", () => {
+  const res = runReportChecks("mass measuring two cm", "1. Mass measuring 3 cm.", "");
+  assert.ok(res.issues.some((i) => i.type === "NUMBER"), "the 2→3 cm change is still flagged");
+});
+test("keeping every qualifier passes the safety check", () => {
+  const res = runReportChecks(
+    "many reactive or atypical lymphocytes",
+    "Many reactive/atypical lymphocytes.",
+    "",
+    peripheralSmear.safetyTerms
+  );
+  assert.equal(res.ok, true);
+});
+
+console.log("smear report layout: two columns (pastes into the lab system)");
+test("reportSectionsHtmlTwoColumn renders a label|text table row per section", () => {
+  const sections = reportSections(peripheralSmear, {
+    rbcs: peripheralSmear.normalFill.rbcs,
+    diagnosis: "Mild leukocytosis.",
+  });
+  const html = reportSectionsHtmlTwoColumn(sections);
+  assert.match(html, /<table/);
+  assert.match(html, /RBCs/);
+  assert.match(html, /Diagnosis/);
+  // Two sections with text → two rows.
+  assert.equal((html.match(/<tr>/g) ?? []).length, 2);
+});
+test("two-column plain text is 'label: text'", () => {
+  const sections = reportSections(peripheralSmear, { platelets: "Adequate." });
+  assert.equal(reportSectionsText(sections, "two_column"), "Platelets: Adequate.");
+});
+test("a lab label override renames a section (Diagnosis → Impression)", () => {
+  const sections = reportSections(peripheralSmear, { diagnosis: "Mild leukocytosis." }, { "peripheral_smear.diagnosis": "Impression" });
+  assert.equal(sections[0].label, "Impression");
+});
+test("smear email subject is 'PBF 361/26 – Peripheral smear'", () => {
+  const email = buildReportEmail({
+    labName: "Doctor's Advanced Diagnostics",
+    biopsyNo: "PBF 361/26",
+    sections: reportSections(peripheralSmear, { diagnosis: "Mild leukocytosis." }),
+    rt: peripheralSmear,
+  });
+  assert.equal(email.subject, "PBF 361/26 – Peripheral smear");
+  assert.match(email.html, /Peripheral smear Report/);
+  assert.match(email.html, /P Smear No\./);
+  assert.match(email.html, /<table/); // two-column body
+  assert.match(email.text, /^Doctor's Advanced Diagnostics/);
+});
+test("histopathology email is unchanged: stacked, 'Biopsy number', no suffix", () => {
+  const email = buildReportEmail({
+    labName: "Lab",
+    biopsyNo: "B997/26",
+    sections: reportSections(histopathology, { diagnosis: "Benign." }),
+  });
+  assert.equal(email.subject, "B997/26");
+  assert.match(email.html, /Histopathology Report/);
+  assert.match(email.html, /Biopsy number/);
+  assert.ok(!/<table/.test(email.html), "histopathology stays stacked");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

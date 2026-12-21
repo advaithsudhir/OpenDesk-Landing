@@ -138,7 +138,10 @@ export function normaliseDimensions(text: string): string {
  * that padding is wanted is a style question for the Cleaner and Checker.
  */
 function extractNumbers(text: string): string[] {
-  const withDigits = normaliseDimensions(spokenNumbersToDigits(text));
+  // Ordered-list markers ("1.", "2." at the start of a line) are formatting
+  // (e.g. a numbered diagnosis), not measurements — drop them before counting.
+  const withoutListMarkers = text.replace(/(^|\n)[ \t]*\d+\.(?=\s)/g, "$1");
+  const withDigits = normaliseDimensions(spokenNumbersToDigits(withoutListMarkers));
   const matches = withDigits.match(/\d+(?:\.\d+)?/g) ?? [];
   return matches.map((n) => String(parseFloat(n))).sort();
 }
@@ -227,7 +230,9 @@ function stripSpokenCommands(text: string): string {
 export function runReportChecks(
   rawTranscript: string,
   cleanedText: string,
-  existingText = ""
+  existingText = "",
+  /** Extra words this report type must not drop, add or change (e.g. haematology qualifiers). */
+  extraCriticalTerms: string[] = []
 ): CheckResult {
   const raw = stripSpokenCommands(`${existingText} ${rawTranscript}`);
   const cleaned = cleanedText;
@@ -279,8 +284,8 @@ export function runReportChecks(
     });
   }
 
-  // 4. Critical diagnostic words
-  const termDiffs = compareGroup(raw, cleaned, CRITICAL_TERMS);
+  // 4. Critical diagnostic words (plus any extra terms this report type guards)
+  const termDiffs = compareGroup(raw, cleaned, [...CRITICAL_TERMS, ...extraCriticalTerms]);
   if (termDiffs.length) {
     issues.push({
       type: "CRITICAL_TERM",

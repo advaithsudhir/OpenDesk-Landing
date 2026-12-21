@@ -44,9 +44,19 @@ export type Mishearing = {
  */
 export type InvertibleFinding = { trigger: string; suggestion: string; reason: string };
 
+/**
+ * A lab's (or the type's built-in) canonical wording. The Cleaner may replace a
+ * dictated sentence with `text` ONLY when it means exactly the same — never
+ * dropping, adding or changing a qualifier or finding. `section` limits where
+ * it applies (null = any section of the type).
+ */
+export type StandardPhrase = { text: string; section?: string | null };
+
 export type ReportType = {
   id: string;
   name: string;
+  /** Short label for the case list (e.g. "Histo", "Smear"). Defaults to name. */
+  shortName?: string;
   /** e.g. "histopathology report", used in the AI instructions. */
   reportNoun: string;
   sections: SectionDef[];
@@ -65,6 +75,35 @@ export type ReportType = {
   commonMishearings: Mishearing[];
   /** Lone short negatives speech-to-text may have inverted or dropped. */
   invertibleFindings?: InvertibleFinding[];
+
+  /** Label for the case number ("Biopsy number" / "P Smear No."). Default "Biopsy number". */
+  numberLabel?: string;
+  /** How the case number is formatted; "smear" writes "PBF 361/26" with a lab year setting. */
+  numberFormat?: "smear";
+  /** Placeholder / example shown under the case-number field. */
+  numberHint?: string;
+  /** Report layout for copy and email. Default "stacked" (histopathology). */
+  reportLayout?: "stacked" | "two_column";
+  /** Appended to the email subject after the number, e.g. " – Peripheral smear". */
+  subjectSuffix?: string;
+  /** Remove a leading patient line (name / age / sex) in code before AI and storage. */
+  stripPatientLead?: boolean;
+  /** Speech-to-text keyterms for this type. Falls back to the histopathology pack. */
+  sttKeyterms?: string[];
+  /** Reference vocabulary groups shown to the Segmenter (recognition only). */
+  segmenterReference?: { title: string; words: string[] }[];
+  /** Reference vocabulary groups shown to the Cleaner (spelling / recognition only). */
+  cleanerReference?: { title: string; words: string[] }[];
+  /** Detects specimen type / site for choosing similar examples (histopathology only). */
+  detectContext?: (text: string) => { specimen_type: string | null; site: string | null };
+  /** Extra words that must not be dropped, added or changed (checked like critical terms). */
+  safetyTerms?: string[];
+  /** Built-in canonical wordings the Cleaner may use when a sentence means exactly the same. */
+  standardPhrases?: StandardPhrase[];
+  /** One-tap fill: section_key → the standard normal text for that section. */
+  normalFill?: Record<string, string>;
+  /** An optional section (e.g. "note") offered as a toggle, never filled by the pipeline. */
+  optionalSections?: string[];
   /**
    * Short negative findings ("No atypia.", "No evidence of malignancy.")
    * belong in `section` unless said under the `unlessUnder` heading.

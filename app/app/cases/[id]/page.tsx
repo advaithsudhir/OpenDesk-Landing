@@ -141,6 +141,7 @@ export default async function CasePage({ params }: { params: Promise<{ id: strin
       queue={queue.cases}
       labName={lab.name}
       blankOptions={blankOptions}
+      sectionLabels={lab.section_labels}
     />
   );
 }

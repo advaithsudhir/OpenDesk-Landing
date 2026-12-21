@@ -18,6 +18,7 @@ type Draft = {
   draft_id: string;
   draft_token: string;
   report_type?: string;
+  patient_removed?: boolean;
   biopsy: {
     number: string | null;
     spoken: string | null;
@@ -30,9 +31,13 @@ type Draft = {
   unassigned: Unassigned[];
 };
 
+export type PickerType = { id: string; name: string };
+
 export default function NewCaseFlow({
   labId,
   biopsyPattern,
+  reportTypes,
+  sectionLabels,
   onClose,
   holdKeyName,
   stopSignal,
@@ -40,13 +45,19 @@ export default function NewCaseFlow({
 }: {
   labId: string;
   biopsyPattern: string | null;
+  /** The lab's visible report types, most-used first. One type → the picker is skipped. */
+  reportTypes?: PickerType[];
+  /** Per-lab label overrides, keyed "<report_type>.<section_key>". */
+  sectionLabels?: Record<string, string>;
   onClose: () => void;
   /** Hold-to-talk on computers (see RecordingSheet). */
   holdKeyName?: string | null;
   stopSignal?: number;
   onTooShort?: () => void;
 }) {
-  const [stage, setStage] = useState<"recording" | "processing" | "confirm">("recording");
+  const types = reportTypes && reportTypes.length ? reportTypes : [{ id: "histopathology", name: "Histopathology" }];
+  const [stage, setStage] = useState<"picker" | "recording" | "processing" | "confirm">(types.length > 1 ? "picker" : "recording");
+  const [chosenType, setChosenType] = useState<string>(types[0].id);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -54,7 +65,7 @@ export default function NewCaseFlow({
     setStage("processing");
     setError(null);
     try {
-      setDraft(await sendAudio<Draft>("/api/cases/dictate-new", {}, audio));
+      setDraft(await sendAudio<Draft>("/api/cases/dictate-new", { report_type: chosenType }, audio));
       setStage("confirm");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Couldn't reach the server. Check your connection.");
@@ -63,9 +74,32 @@ export default function NewCaseFlow({
     // The recording is dropped here: nothing else holds a reference to it.
   };
 
+  if (stage === "picker") {
+    return (
+      <Sheet title="New case" onEscape={onClose} left={<button type="button" className={styles.textButton} onClick={onClose}>Cancel</button>}>
+        <p className={styles.groupLabel} style={{ marginTop: 8 }}>What sample is this?</p>
+        <div className={styles.group} style={{ display: "grid", gap: 10, padding: 4 }}>
+          {types.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className={`${styles.button} ${styles.buttonBlock}`}
+              style={{ padding: "18px 16px", fontSize: 18 }}
+              onClick={() => {
+                setChosenType(t.id);
+                setStage("recording");
+              }}
+            >
+              {t.name}
+            </button>
+          ))}
+        </div>
+      </Sheet>
+    );
+  }
   if (stage === "processing") return <ProcessingSheet title="New case" />;
   if (stage === "confirm" && draft) {
-    return <ConfirmSheet draft={draft} labId={labId} biopsyPattern={biopsyPattern} onClose={onClose} />;
+    return <ConfirmSheet draft={draft} labId={labId} biopsyPattern={biopsyPattern} sectionLabels={sectionLabels} onClose={onClose} />;
   }
   return (
     <>
@@ -100,19 +134,26 @@ function ConfirmSheet({
   draft,
   labId,
   biopsyPattern,
+  sectionLabels,
   onClose,
 }: {
   draft: Draft;
   labId: string;
   biopsyPattern: string | null;
+  sectionLabels?: Record<string, string>;
   onClose: () => void;
 }) {
   const router = useRouter();
+  const rt = getReportType(draft.report_type);
+  const numberLabel = rt.numberLabel ?? "Biopsy number";
+  const labelFor = (key: string) => sectionLabels?.[`${rt.id}.${key}`]?.trim() || sectionLabel(rt, key);
   const [biopsyNo, setBiopsyNo] = useState(draft.biopsy.number ?? "");
   const [exists, setExists] = useState<boolean | null>(draft.biopsy.already_exists);
   const [texts, setTexts] = useState<Record<string, string>>(
     Object.fromEntries(draft.sections.map((s) => [s.section_key, s.text]))
   );
+  // One-tap Normal smear: fill every section with the standard normal wording.
+  const fillNormal = () => rt.normalFill && setTexts((t) => ({ ...t, ...rt.normalFill }));
   // A suggested number (found by searching the transcript) must be
   // confirmed, or corrected, before saving.
   const [biopsyConfirmed, setBiopsyConfirmed] = useState(!draft.biopsy.suggested);
@@ -127,13 +168,14 @@ function ConfirmSheet({
 
   const trimmed = biopsyNo.trim();
   const matches = useMemo(() => {
-    if (!trimmed || !biopsyPattern) return null;
+    // Smear numbers have their own format, not the lab's biopsy pattern.
+    if (rt.numberFormat === "smear" || !trimmed || !biopsyPattern) return null;
     try {
       return new RegExp(biopsyPattern).test(trimmed);
     } catch {
       return null;
     }
-  }, [trimmed, biopsyPattern]);
+  }, [trimmed, biopsyPattern, rt.numberFormat]);
 
   // Re-check "already exists" when the doctor edits the number.
   useEffect(() => {
@@ -144,6 +186,7 @@ function ConfirmSheet({
         .from("cases")
         .select("id", { count: "exact", head: true })
         .eq("lab_id", labId)
+        .eq("report_type", rt.id)
         .eq("biopsy_no", trimmed);
       setExists(error ? null : (count ?? 0) > 0);
     }, 400);
@@ -193,8 +236,13 @@ function ConfirmSheet({
         </button>
       }
     >
+      {draft.patient_removed && (
+        <p className={`${styles.notice} ${styles.noticeAmber}`} style={{ marginTop: 4 }}>
+          Patient details removed (they come from HODO).
+        </p>
+      )}
       <label htmlFor="biopsy-no" className={styles.groupLabel} style={{ marginTop: 4 }}>
-        Biopsy number
+        {numberLabel}
       </label>
       <input
         id="biopsy-no"
@@ -204,7 +252,7 @@ function ConfirmSheet({
           setBiopsyNo(e.target.value.toUpperCase());
           setBiopsyConfirmed(true); // typing it is confirming it
         }}
-        placeholder="Not heard — type it"
+        placeholder={rt.numberHint ? `Not heard — type it (${rt.numberHint})` : "Not heard — type it"}
         autoCapitalize="characters"
         autoCorrect="off"
         spellCheck={false}
@@ -273,10 +321,15 @@ function ConfirmSheet({
         <p className={`${styles.notice} ${styles.noticeAmber}`}>No report text was heard. You can still save the case and dictate the sections later.</p>
       )}
 
+      {rt.normalFill && (
+        <button type="button" className={`${styles.button} ${styles.buttonSmall}`} style={{ marginTop: 8 }} onClick={fillNormal}>
+          Normal smear
+        </button>
+      )}
+
       {draft.sections.map((s) => {
-        const rt = getReportType(draft.report_type);
         const key = s.section_key;
-        const label = sectionLabel(rt, key);
+        const label = labelFor(key);
         return (
           <div key={key}>
             <label htmlFor={`sec-${key}`} className={styles.groupLabel}>

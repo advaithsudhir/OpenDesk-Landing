@@ -104,7 +104,8 @@ export async function sendReport(opts: {
   const email = buildReportEmail({
     labName: String(lab?.report_header || lab?.name || ""),
     biopsyNo: theCase.biopsy_no,
-    sections: reportSections(rt, texts),
+    sections: reportSections(rt, texts, (lab?.section_labels as Record<string, string> | null) ?? undefined),
+    rt,
     isTest: !!theCase.is_test,
     corrected,
   });

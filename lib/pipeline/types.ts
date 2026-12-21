@@ -39,6 +39,12 @@ export type LabContext = {
   editRules: EditRule[];
   /** Approved rules the pipeline applies automatically (learned_preferences, status approved + auto). */
   preferences: LabPreference[];
+  /** The lab's canonical wordings (lab_standard_phrases) for this report type. */
+  standardPhrases?: { text: string; section?: string | null }[];
+  /** Per-lab label overrides (labs.section_labels), keyed "<report_type>.<section_key>". */
+  sectionLabels?: Record<string, string>;
+  /** Per-type lab settings (labs.type_settings), keyed by report type. */
+  typeSettings?: Record<string, Record<string, unknown>>;
   /** labs.status: a paused lab can't dictate or send (set by OpenDesk). */
   paused?: boolean;
 };
@@ -108,6 +114,8 @@ export type SectionResult = {
 export type PipelineResult = {
   /** suggested: found by searching the transcript, not by the Segmenter; the doctor must confirm it. */
   biopsy: { spoken: string | null; number: string | null; suggested: boolean };
+  /** True when a leading patient line (name / age / sex) was removed before the AI and storage. */
+  patientRemoved?: boolean;
   sections: SectionResult[];
   /** For the "Not placed" box: only segments that truly can't be assigned. */
   unassigned: UnassignedItem[];

@@ -34,11 +34,15 @@ function statusLine(c: CaseRow): { text: string; className: string } {
   }
 }
 
+export type PickerType = { id: string; name: string; short: string };
+
 export default function CasesScreen({
   cases,
   labId,
   labName,
   biopsyPattern,
+  reportTypes = [],
+  sectionLabels,
   loadFailed,
   initialFilter = "all",
   initialQuery = "",
@@ -47,12 +51,19 @@ export default function CasesScreen({
   labId: string;
   labName: string;
   biopsyPattern: string | null;
+  /** The lab's visible report types, most-used first. */
+  reportTypes?: PickerType[];
+  /** Per-lab label overrides, keyed "<report_type>.<section_key>". */
+  sectionLabels?: Record<string, string>;
   loadFailed: boolean;
   /** From the address (?filter=…&q=…), so Back and refresh keep the list as it was. */
   initialFilter?: string;
   initialQuery?: string;
 }) {
+  const shortName = (id: string) => reportTypes.find((t) => t.id === id)?.short ?? (id === "peripheral_smear" ? "Smear" : "Histo");
+  const multiType = reportTypes.length > 1;
   const [query, setQuery] = useState(initialQuery);
+  const [typeFilter, setTypeFilter] = useState<string>("all");
   const [filter, setFilter] = useState<FilterKey>(FILTERS.some((f) => f.key === initialFilter) ? (initialFilter as FilterKey) : "all");
   // Keep the address in step with the filter and search, and remember it for "← Cases".
   useEffect(() => rememberList(listUrlFor(filter, query)), [filter, query]);
@@ -77,6 +88,7 @@ export default function CasesScreen({
     const shown = cases.filter(
       (c) =>
         (filter === "all" || c.status === filter) &&
+        (typeFilter === "all" || c.report_type === typeFilter) &&
         (!q || c.biopsy_no.toUpperCase().replace(/\s+/g, "").includes(q))
     );
     const byDay = new Map<string, CaseRow[]>();
@@ -85,7 +97,7 @@ export default function CasesScreen({
       byDay.set(k, [...(byDay.get(k) ?? []), c]);
     }
     return [...byDay.values()];
-  }, [cases, query, filter]);
+  }, [cases, query, filter, typeFilter]);
 
   return (
     <main className={styles.page}>
@@ -129,6 +141,19 @@ export default function CasesScreen({
         ))}
       </div>
 
+      {multiType && (
+        <div className={styles.segmented} role="group" aria-label="Filter cases by sample type">
+          <button type="button" className={`${styles.segment} ${typeFilter === "all" ? styles.segmentActive : ""}`} aria-pressed={typeFilter === "all"} onClick={() => setTypeFilter("all")}>
+            All types
+          </button>
+          {reportTypes.map((t) => (
+            <button key={t.id} type="button" className={`${styles.segment} ${typeFilter === t.id ? styles.segmentActive : ""}`} aria-pressed={typeFilter === t.id} onClick={() => setTypeFilter(t.id)}>
+              {t.short}
+            </button>
+          ))}
+        </div>
+      )}
+
       {loadFailed && <p className={styles.error}>The cases couldn&apos;t be loaded. Reload the page to try again.</p>}
 
       {groups.length === 0 ? (
@@ -147,6 +172,7 @@ export default function CasesScreen({
                     <div className={styles.rowMain}>
                       <div className={styles.rowTitle}>
                   {c.biopsy_no}
+                  {multiType && <span className={styles.typeBadge}>{shortName(c.report_type)}</span>}
                   {c.is_test && <span className={styles.testBadge}>Test</span>}
                 </div>
                       {c.specimen_label && <div className={styles.rowSub}>{c.specimen_label}</div>}
@@ -175,6 +201,8 @@ export default function CasesScreen({
         <NewCaseFlow
           labId={labId}
           biopsyPattern={biopsyPattern}
+          reportTypes={reportTypes.map((t) => ({ id: t.id, name: t.name }))}
+          sectionLabels={sectionLabels}
           holdKeyName={holding ? keyLabel(holdKey) : null}
           stopSignal={holding ? stopSignal : undefined}
           onTooShort={() => {

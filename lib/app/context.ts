@@ -21,6 +21,12 @@ export type Lab = {
   status: LabStatus;
   /** Shown at the top of emailed reports instead of the lab name, when set. */
   report_header: string | null;
+  /** Report types hidden from the sample picker (after migration 20261221). */
+  hidden_report_types?: string[];
+  /** Per-lab section-label overrides, keyed "<report_type>.<section_key>". */
+  section_labels?: Record<string, string>;
+  /** Per-type lab settings, keyed by report type (e.g. smear year digits). */
+  type_settings?: Record<string, Record<string, unknown>>;
 };
 
 /**
@@ -70,6 +76,9 @@ export const getAppContext = cache(async () => {
           test_biopsy_numbers: first.lab.test_biopsy_numbers ?? [],
           status: (first.lab.status ?? "active") as LabStatus,
           report_header: first.lab.report_header ?? null,
+          hidden_report_types: first.lab.hidden_report_types ?? [],
+          section_labels: first.lab.section_labels ?? {},
+          type_settings: first.lab.type_settings ?? {},
         }
       : null,
     role: first?.role ?? null,

@@ -23,7 +23,7 @@ import { unlockAudio } from "@/lib/app/micLevel";
 import { isCriticalSuggestion } from "@/lib/pipeline/criticalTerms";
 import { useListUrl, useUnsavedChangesGuard } from "@/lib/app/navState";
 import { copyReport } from "@/lib/app/copyReport";
-import { reportSections, reportSectionsHtml, reportSectionsText } from "@/lib/report/email";
+import { reportSections, reportSectionsHtml, reportSectionsHtmlTwoColumn, reportSectionsText } from "@/lib/report/email";
 import ShortcutHelp from "./ShortcutHelp";
 import VersionsSheet from "./VersionsSheet";
 
@@ -100,6 +100,7 @@ export default function CaseView({
   correctionData,
   backupRecordings = 0,
   lastSend = null,
+  sectionLabels = {},
 }: {
   caseInfo: CaseInfo;
   sections: CaseSection[];
@@ -107,6 +108,8 @@ export default function CaseView({
   memberNames: Record<string, string>;
   canReview: boolean;
   currentUserId: string;
+  /** Per-lab section-label overrides, keyed "<report_type>.<section_key>". */
+  sectionLabels?: Record<string, string>;
   /** The lab's cases, for the computer's left column. */
   queue: CaseRow[];
   labName: string;
@@ -121,7 +124,7 @@ export default function CaseView({
 }) {
   const router = useRouter();
   const rt = getReportType(caseInfo.report_type);
-  const label = useCallback((k: SectionKey) => sectionLabel(rt, k), [rt]);
+  const label = useCallback((k: SectionKey) => sectionLabels[`${rt.id}.${k}`]?.trim() || sectionLabel(rt, k), [rt, sectionLabels]);
   const total = rt.sections.length;
 
   const [recording, setRecording] = useState<Target | null>(null);
@@ -257,10 +260,12 @@ export default function CaseView({
         biopsy_heard: string | null;
         biopsy_matches_case: boolean | null;
         stt_backup?: boolean;
+        patient_removed?: boolean;
       }>("/api/dictate", { case_id: caseInfo.id, mode, section_key: target.kind === "section" ? target.key : null }, audio);
       const parts = [
         res.sections.length ? `Updated ${res.sections.map((s) => label(s.section_key)).join(", ")}.` : "No report text was heard.",
       ];
+      if (res.patient_removed) parts.push("Patient details removed (they come from HODO).");
       const toCheck = res.sections.reduce((n, s) => n + (s.suggestions?.length ?? 0), 0);
       if (toCheck) parts.push(`${toCheck} suggestion${toCheck === 1 ? "" : "s"} to check (underlined).`);
       if (res.unassigned.length) parts.push(`${res.unassigned.length} not placed — see above.`);
@@ -323,6 +328,44 @@ export default function CaseView({
       await sendJson(`/api/sections/${c.sectionId}`, "PATCH", { text: newText, correction: { from: c.text, to } });
       setCorrecting(null);
       lastChanged.current = c.sectionKey;
+      router.refresh();
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // One-tap "Normal smear": fill every section with the standard normal wording.
+  const fillNormalSmear = async () => {
+    if (!rt.normalFill) return;
+    const targets = Object.entries(rt.normalFill)
+      .map(([k, text]) => ({ s: byKey.get(k as SectionKey), text }))
+      .filter((x): x is { s: CaseSection; text: string } => !!x.s);
+    if (targets.some(({ s }) => (s.text ?? "").trim()) && !window.confirm("Replace the current text with the normal-smear wording?")) return;
+    setBusy("normal");
+    setError(null);
+    try {
+      for (const { s, text } of targets) await sendJson(`/api/sections/${s.id}`, "PATCH", { text });
+      setNotice("Normal smear filled. Dictate any changes to a section.");
+      router.refresh();
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // The optional Note: a one-tap "Clinical correlation is advised." toggle.
+  const NOTE_TEXT = "Clinical correlation is advised.";
+  const noteSection = byKey.get("note" as SectionKey);
+  const noteOn = !!(noteSection?.text ?? "").trim();
+  const toggleNote = async () => {
+    if (!noteSection) return;
+    setBusy("note");
+    setError(null);
+    try {
+      await sendJson(`/api/sections/${noteSection.id}`, "PATCH", { text: noteOn ? "" : NOTE_TEXT });
       router.refresh();
     } catch (err) {
       fail(err);
@@ -568,10 +611,14 @@ export default function CaseView({
 
   const [copied, setCopied] = useState(false);
   const copyReportText = async () => {
-    const parts = reportSections(rt, Object.fromEntries(sections.map((x) => [x.section_key, x.text])));
+    const parts = reportSections(rt, Object.fromEntries(sections.map((x) => [x.section_key, x.text])), sectionLabels);
     if (!parts.length) return setNotice("There's no report text to copy yet.");
+    const twoColumn = rt.reportLayout === "two_column";
     try {
-      const how = await copyReport(reportSectionsHtml(parts), reportSectionsText(parts));
+      const how = await copyReport(
+        twoColumn ? reportSectionsHtmlTwoColumn(parts) : reportSectionsHtml(parts),
+        reportSectionsText(parts, twoColumn ? "two_column" : "stacked")
+      );
       setCopied(true);
       setNotice(how === "rich" ? "Copied. Paste it wherever you need the report." : "Copied as plain text (this browser can't copy formatting).");
       window.setTimeout(() => setCopied(false), 2500);
@@ -865,9 +912,28 @@ export default function CaseView({
               <div style={{ fontSize: 13, fontWeight: 600, letterSpacing: "0.04em", textTransform: "uppercase", marginTop: 4 }}>
                 {rt.name} report
               </div>
-              <div style={{ fontSize: 22, fontWeight: 700, marginTop: 6 }}>{caseInfo.biopsy_no}</div>
+              <div className={styles.muted} style={{ marginTop: 6 }}>{rt.numberLabel ?? "Biopsy number"}</div>
+              <div style={{ fontSize: 22, fontWeight: 700 }}>{caseInfo.biopsy_no}</div>
               {caseInfo.specimen_label && <div className={styles.muted}>{caseInfo.specimen_label}</div>}
             </header>
+
+            {rt.normalFill && !isSent && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, margin: "0 0 12px" }}>
+                <button type="button" className={`${styles.button} ${styles.buttonSmall}`} disabled={busy === "normal"} onClick={fillNormalSmear}>
+                  Normal smear
+                </button>
+                {noteSection && (
+                  <button
+                    type="button"
+                    className={`${styles.button} ${styles.buttonSmall} ${styles.buttonQuiet}`}
+                    disabled={busy === "note"}
+                    onClick={toggleNote}
+                  >
+                    {noteOn ? "Remove note" : "Add note: Clinical correlation is advised."}
+                  </button>
+                )}
+              </div>
+            )}
 
             {rt.groups.map((group) => {
               const last = lastEdit(group.keys);
@@ -957,11 +1023,11 @@ export default function CaseView({
                           {!isSent &&
                             !isEditing &&
                             s.auto_changes
-                              .filter((c) => c.type === "lab_preference" && s.text.toLowerCase().includes(c.to.toLowerCase()))
+                              .filter((c) => (c.type === "lab_preference" || c.type === "standard_wording") && s.text.toLowerCase().includes(c.to.toLowerCase()))
                               .map((c, n) => (
                                 <div key={`pref-${n}`} className={styles.prefApplied} role="note">
                                   <span>
-                                    Lab preference applied: “{c.from}” → “{c.to}”.
+                                    {c.type === "standard_wording" ? "Standard wording applied" : "Lab preference applied"}: “{c.from}” → “{c.to}”.
                                   </span>
                                   <button
                                     type="button"

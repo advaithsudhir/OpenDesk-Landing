@@ -109,6 +109,26 @@ export function findBiopsyNumber(transcript: string, pattern: string | null): Bi
 }
 
 /**
+ * Formats a peripheral-smear sample number ("P Smear No.") like "PBF 361/26".
+ * Accepts the spoken form ("PBF 361 slash 26") and both year lengths; the
+ * lab's year setting (2 or 4 digits) decides how the year is written. A space
+ * separates the letter prefix from the running number, as labs write it.
+ */
+export function formatSmearNumber(raw: string | null, yearDigits: 2 | 4 = 2): string | null {
+  if (!raw || !raw.trim()) return null;
+  const compact = spokenToId(raw.split(/\s+/)); // "PBF 361 slash 26" -> "PBF361/26"
+  const m = compact.match(/^([A-Z]*)(\d+)\/(\d+)$/);
+  if (!m) return compact.replace(/\s+/g, " ").trim().toUpperCase();
+  const prefix = m[1];
+  const main = m[2].replace(/^0+(?=\d)/, "");
+  let year = m[3].replace(/^0+(?=\d)/, "");
+  if (yearDigits === 2 && year.length > 2) year = year.slice(-2);
+  else if (yearDigits === 4 && year.length === 2) year = `20${year}`;
+  year = year.padStart(yearDigits, "0");
+  return `${prefix ? `${prefix} ` : ""}${main}/${year}`;
+}
+
+/**
  * Removes the first occurrence of a sequence of words from a text,
  * ignoring case and punctuation. Returns null if the words aren't there.
  */

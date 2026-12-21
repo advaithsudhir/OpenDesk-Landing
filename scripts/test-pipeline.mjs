@@ -16,7 +16,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createClient } from "@supabase/supabase-js";
-import { histopathology } from "../config/report-types/index.ts";
+import { histopathology, peripheralSmear } from "../config/report-types/index.ts";
 import { matchesPattern } from "../lib/pipeline/biopsy.ts";
 import { runPipeline } from "../lib/pipeline/pipeline.ts";
 import { buildSttTerms } from "../lib/pipeline/sttTerms.ts";
@@ -196,6 +196,34 @@ const CASES = [
       ["'codes' → 'cores' suggested (or written as heard 'cores')", /cores/i.test(text(r, "macroscopy")) || wordSuggestions(r).some((s) => /codes/i.test(s.current_text))],
     ],
   },
+  {
+    // Peripheral smear (made-up data). Patient lead removed in code; RBCs,
+    // WBCs and platelets fall to standard wording where they mean the same;
+    // every qualifier and negation is kept; the diagnosis is numbered.
+    name: "peripheral smear (made-up): standard wording, qualifiers kept, numbered diagnosis",
+    reportType: peripheralSmear,
+    transcript:
+      "Anaka, 9-year-old female child. RBC cells are normochromic and normocytic. Nucleated red cells and parasites are not seen. " +
+      "WBC shows mild leukocytosis. There is relative lymphocytosis with many reactive or atypical lymphocytes. No blast cells seen. " +
+      "Platelet are adequate on smear. Impression: peripheral smear showing mild leukocytosis and relative lymphocytosis with " +
+      "reactive slash atypical lymphocytes.",
+    checks: (r) => [
+      ["patient details removed (the name/age/sex line)", r.patientRemoved === true],
+      ["the patient name never reaches the report", r.sections.every((s) => !/anaka/i.test(s.text))],
+      ["RBCs: normal RBC wording kept (normocytic, normochromic; 'not seen'), content not cut by a heading", /normocytic/i.test(text(r, "rbcs")) && /normochromic/i.test(text(r, "rbcs")) && /not seen/i.test(text(r, "rbcs")) && /nucleated red (blood )?cells?/i.test(text(r, "rbcs"))],
+      ["WBCs: keeps 'mild leukocytosis'", /mild leukocytosis/i.test(text(r, "wbcs"))],
+      ["WBCs: keeps 'relative lymphocytosis'", /relative lymphocytosis/i.test(text(r, "wbcs"))],
+      ["WBCs: 'reactive … atypical' kept, never reduced to just 'reactive'", /reactive(\s*\/\s*| or )atypical/i.test(text(r, "wbcs"))],
+      ["WBCs: the 'No blast cells' negation is kept", /no blast cells/i.test(text(r, "wbcs"))],
+      ["Platelets: standard wording ('Adequate … on smear')", /adequate/i.test(text(r, "platelets")) && /smear/i.test(text(r, "platelets"))],
+      [
+        "Diagnosis: numbered, both findings, 'reactive/atypical' with a slash",
+        /1\.\s*Mild leukocytosis/i.test(text(r, "diagnosis")) && /2\.\s*Relative lymphocytosis with reactive\/atypical/i.test(text(r, "diagnosis")),
+      ],
+      ["Note is offered, not added (the note section stays empty)", !text(r, "note").trim()],
+      ["nothing in Not placed", r.unassigned.length === 0],
+    ],
+  },
 ];
 
 // USD per million tokens (cache write = 5-minute TTL). Check
@@ -311,7 +339,7 @@ console.log(`Speech keyterms for this lab: ${keyterms.length} (${keyterms.filter
 
 // Follow-up dictations go into the case as the previous dictation left it.
 let caseTexts = {};
-for (const [i, { name, transcript, checks, lowConfidence, followUp }] of CASES.entries()) {
+for (const [i, { name, transcript, checks, lowConfidence, followUp, reportType }] of CASES.entries()) {
   if (!followUp) caseTexts = {};
   const before = { ...caseTexts };
   line("═");
@@ -327,7 +355,7 @@ for (const [i, { name, transcript, checks, lowConfidence, followUp }] of CASES.e
   try {
     result = await runPipeline({
       transcript,
-      reportType: histopathology,
+      reportType: reportType ?? histopathology,
       lab,
       lowConfidence: lowConfidence ?? [],
       mode: followUp ? "append" : "replace",

@@ -162,6 +162,88 @@ export async function deleteLearnedPref(id: string): Promise<ActionResult> {
   return error ? { error: "That couldn't be removed." } : ok();
 }
 
+// --- Report types: visibility, labels, per-type settings, standard phrases ---
+
+/** Which report types are hidden from the sample picker. Admin only. */
+export async function setHiddenReportTypes(hidden: string[]): Promise<ActionResult> {
+  const { supabase, lab, role } = await getAppContext();
+  if (!lab) return { error: "You're not part of a lab." };
+  if (role !== "admin") return { error: "Only a lab admin can hide report types." };
+  const value = [...new Set(hidden.filter((h) => typeof h === "string" && h))].slice(0, 20);
+  const { error } = await supabase.from("labs").update({ hidden_report_types: value }).eq("id", lab.id);
+  if (error && (error.code === "PGRST204" || error.code === "42703")) {
+    return { error: "Report types aren't set up yet: run migration 20261221000000_peripheral_smear.sql." };
+  }
+  return error ? { error: "That couldn't be saved." } : ok();
+}
+
+/** Sets or clears one per-lab section-label override ("<report_type>.<section_key>"). Doctor/admin. */
+export async function setSectionLabel(reportType: string, sectionKey: string, label: string): Promise<ActionResult> {
+  const { supabase, lab, role } = await getAppContext();
+  if (!lab) return { error: "You're not part of a lab." };
+  if (!canEditContent(role)) return { error: "Only doctors and admins can change labels." };
+  const { data, error: readError } = await supabase.from("labs").select("section_labels").eq("id", lab.id).single();
+  if (readError) return { error: "The labels couldn't be read." };
+  const labels = { ...((data.section_labels as Record<string, string> | null) ?? {}) };
+  const key = `${reportType}.${sectionKey}`;
+  const value = label.trim().slice(0, 60);
+  if (value) labels[key] = value;
+  else delete labels[key];
+  const { error } = await supabase.from("labs").update({ section_labels: labels }).eq("id", lab.id);
+  return error ? { error: "The label couldn't be saved." } : ok();
+}
+
+/** Merges one key into a report type's settings (labs.type_settings). Admin only. */
+async function mergeTypeSetting(reportType: string, patch: Record<string, unknown>): Promise<ActionResult> {
+  const { supabase, lab, role } = await getAppContext();
+  if (!lab) return { error: "You're not part of a lab." };
+  if (role !== "admin") return { error: "Only a lab admin can change these settings." };
+  const { data, error: readError } = await supabase.from("labs").select("type_settings").eq("id", lab.id).single();
+  if (readError) return { error: "The settings couldn't be read." };
+  const all = { ...((data.type_settings as Record<string, Record<string, unknown>> | null) ?? {}) };
+  all[reportType] = { ...(all[reportType] ?? {}), ...patch };
+  const { error } = await supabase.from("labs").update({ type_settings: all }).eq("id", lab.id);
+  return error ? { error: "That couldn't be saved." } : ok();
+}
+
+/** The smear sample-number year format: 2 digits ("26") or 4 ("2026"). Admin only. */
+export async function setSmearYearDigits(digits: 2 | 4): Promise<ActionResult> {
+  return mergeTypeSetting("peripheral_smear", { year_digits: digits === 4 ? 4 : 2 });
+}
+
+/** Whether the Note ("Clinical correlation is advised.") is offered by default on abnormal smears. Admin only. */
+export async function setNoteOnAbnormal(on: boolean): Promise<ActionResult> {
+  return mergeTypeSetting("peripheral_smear", { note_default_on_abnormal: !!on });
+}
+
+/** Adds one lab standard phrase (canonical wording). Doctor/admin; the RPC re-checks. */
+export async function addStandardPhrase(reportType: string, sectionKey: string | null, text: string): Promise<ActionResult> {
+  const { supabase, lab, role } = await getAppContext();
+  if (!lab) return { error: "You're not part of a lab." };
+  if (!canEditContent(role)) return { error: "Only doctors and admins can change standard phrases." };
+  const value = text.trim();
+  if (!value) return { error: "Type the standard wording first." };
+  if (value.length > 500) return { error: "That phrase is too long." };
+  const { error } = await supabase.rpc("set_standard_phrase", {
+    p_lab_id: lab.id,
+    p_report_type: reportType,
+    p_section_key: sectionKey,
+    p_text: value,
+  });
+  if (error && (error.code === "PGRST202" || error.code === "42883")) {
+    return { error: "Standard phrases aren't set up yet: run migration 20261221000000_peripheral_smear.sql." };
+  }
+  return error ? { error: "That couldn't be saved." } : ok();
+}
+
+export async function removeStandardPhrase(id: string): Promise<ActionResult> {
+  const { supabase, lab, role } = await getAppContext();
+  if (!lab) return { error: "You're not part of a lab." };
+  if (!canEditContent(role)) return { error: "Only doctors and admins can change standard phrases." };
+  const { error } = await supabase.rpc("delete_standard_phrase", { p_id: id });
+  return error ? { error: "That couldn't be removed." } : ok();
+}
+
 /** Lets OpenDesk support see this lab's cases for 24 hours (lab admins only; the database checks). */
 export async function grantSupportAccess(): Promise<ActionResult> {
   const { supabase, lab, role } = await getAppContext();

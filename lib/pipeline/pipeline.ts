@@ -10,7 +10,7 @@
 import { sectionKeys, sectionLabel, type ReportType } from "../../config/report-types";
 import { checkTemplateUse, fillTemplate, isFillerOnly, runReportChecks, templateBlanks } from "../../reportChecks";
 import { BIOPSY, NOT_PLACED, resolveAssignments, type Assignment } from "./assign";
-import { findBiopsyNumber, isBiopsyLeadOnly, matchesPattern, removeWordSequence } from "./biopsy";
+import { findBiopsyNumber, formatSmearNumber, isBiopsyLeadOnly, matchesPattern, removeWordSequence } from "./biopsy";
 import { callClaude } from "./claude";
 import { aiModels } from "./config";
 import {
@@ -27,8 +27,8 @@ import {
   type CleanerOutput,
   type CleanerSectionInput,
 } from "./prompts";
-import { detectSpecimen } from "../../config/knowledge/histopathology";
 import { findMishearings, formatExamples, invertedFindingSuggestions, pickExamples } from "./labLearning";
+import { stripPatientLead } from "./patientDetails";
 import { fitsSection, isGrossMicroSwap } from "./sectionFit";
 import { applyLabPreferences, suggestPreferences, type AppliedPreference } from "./preferences";
 import { segmentTranscript, withoutHint, type Segment } from "./segment";
@@ -119,8 +119,13 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
   const { lab, mode, reportType: rt } = input;
   const keys = sectionKeys(rt);
   const models = aiModels();
-  const transcript = input.transcript.trim();
+  // Patient name / age / sex that opens a smear dictation is removed here,
+  // before the AI sees it and before any text is stored.
+  const stripped = rt.stripPatientLead ? stripPatientLead(input.transcript.trim()) : { text: input.transcript.trim(), removed: false };
+  const transcript = stripped.text;
+  const patientRemoved = stripped.removed;
   const existing = (k: string) => input.existing[k] ?? "";
+  const detectContext = rt.detectContext ?? (() => ({ specimen_type: null, site: null }));
 
   const unassigned: UnassignedItem[] = [];
   const issues = new Map<string, SectionIssue[]>();
@@ -173,7 +178,7 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
 
   // Style examples for the Segmenter: the lab's approved reports most like
   // this dictation (same specimen type/site first), or its templates.
-  const segmenterTarget = detectSpecimen([transcript, existing("nature_of_specimen"), existing("macroscopy")].join(" "));
+  const segmenterTarget = detectContext([transcript, existing("nature_of_specimen"), existing("macroscopy")].join(" "));
   const segmenterPicked = pickExamples(lab.examples ?? [], segmenterTarget, 3);
   const segmenterExamples = formatExamples(rt, segmenterPicked, lab.templates);
 
@@ -261,20 +266,27 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
       else consumed.add(seg.id); // only the label was said
     }
 
-    // 4. Biopsy number: the Segmenter's, else a pattern search (a suggestion).
-    let number = data.biopsy.number ? data.biopsy.number.replace(/\s+/g, "").toUpperCase() : null;
+    // 4. Case number: the Segmenter's, else a pattern search (a suggestion).
+    let number: string | null;
     let spoken = data.biopsy.spoken;
     let core: string | null = null;
     let segId = data.biopsy.segment_id;
     let suggested = false;
-    if (!number || matchesPattern(number, lab.biopsyPattern) === false) {
-      const guess = findBiopsyNumber(transcript, lab.biopsyPattern);
-      if (guess) {
-        number = guess.number;
-        spoken = guess.heard;
-        core = guess.core;
-        segId = null;
-        suggested = true;
+    if (rt.numberFormat === "smear") {
+      // "PBF 361/26", keeping the space; the lab's year setting (2 or 4 digits).
+      const yearDigits = Number(lab.typeSettings?.[rt.id]?.year_digits) === 4 ? 4 : 2;
+      number = formatSmearNumber(data.biopsy.number ?? data.biopsy.spoken, yearDigits);
+    } else {
+      number = data.biopsy.number ? data.biopsy.number.replace(/\s+/g, "").toUpperCase() : null;
+      if (!number || matchesPattern(number, lab.biopsyPattern) === false) {
+        const guess = findBiopsyNumber(transcript, lab.biopsyPattern);
+        if (guess) {
+          number = guess.number;
+          spoken = guess.heard;
+          core = guess.core;
+          segId = null;
+          suggested = true;
+        }
       }
     }
     if (number) {
@@ -384,7 +396,7 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
   // this one (specimen type/site from what was placed in nature of specimen
   // and macroscopy, else from the whole dictation).
   const placed = ["nature_of_specimen", "macroscopy"].flatMap((k) => [existing(k), ...(pieces.get(k) ?? []).map((p) => p.raw)]).join(" ");
-  const cleanerTarget = detectSpecimen(placed).specimen_type || detectSpecimen(placed).site ? detectSpecimen(placed) : segmenterTarget;
+  const cleanerTarget = detectContext(placed).specimen_type || detectContext(placed).site ? detectContext(placed) : segmenterTarget;
   const cleanerPicked = pickExamples(lab.examples ?? [], cleanerTarget, 3);
   const cleanerExamples = formatExamples(rt, cleanerPicked, lab.templates);
 
@@ -598,7 +610,7 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
       });
     }
 
-    for (const i of runReportChecks(rawNew, cleanedNew).issues) {
+    for (const i of runReportChecks(rawNew, cleanedNew, "", rt.safetyTerms ?? []).issues) {
       addIssue(key, { source: "code", type: i.type, message: i.message, detail: i.detail });
     }
 
@@ -682,6 +694,7 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
 
   return {
     biopsy,
+    patientRemoved,
     sections: [...results.values()],
     unassigned: unassigned.filter((u) => u.text.trim() && !isFillerOnly(u.text)),
     usage,

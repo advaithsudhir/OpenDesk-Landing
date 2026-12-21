@@ -1,6 +1,7 @@
 import { loadCaseRows } from "@/lib/app/cases";
 import { redirect } from "next/navigation";
 import { getAppContext, needsWelcome } from "@/lib/app/context";
+import { visibleReportTypes } from "@/lib/app/reportTypes";
 import CasesScreen from "./components/CasesScreen";
 import NoLab from "./components/NoLab";
 
@@ -13,10 +14,21 @@ export default async function CasesPage({ searchParams }: { searchParams: Promis
   // The first-time welcome, once per person.
   if (await needsWelcome()) redirect("/app/welcome");
   const { cases, failed } = await loadCaseRows(supabase, lab.id);
+  const reportTypes = visibleReportTypes(lab.hidden_report_types, cases.map((c) => c.report_type));
 
   return (
     <>
-      <CasesScreen cases={cases} labId={lab.id} labName={lab.name} biopsyPattern={lab.biopsy_pattern} loadFailed={failed} initialFilter={filter ?? "all"} initialQuery={q ?? ""} />
+      <CasesScreen
+        cases={cases}
+        labId={lab.id}
+        labName={lab.name}
+        biopsyPattern={lab.biopsy_pattern}
+        reportTypes={reportTypes}
+        sectionLabels={lab.section_labels}
+        loadFailed={failed}
+        initialFilter={filter ?? "all"}
+        initialQuery={q ?? ""}
+      />
     </>
   );
 }

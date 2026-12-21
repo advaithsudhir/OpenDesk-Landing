@@ -4,6 +4,7 @@ export type CaseRow = {
   id: string;
   biopsy_no: string;
   specimen_label: string | null;
+  report_type: string;
   status: string;
   created_at: string;
   /** Sections with text. */
@@ -38,6 +39,7 @@ export async function loadCaseRows(
       id: c.id,
       biopsy_no: c.biopsy_no,
       specimen_label: c.specimen_label,
+      report_type: (c.report_type as string | null) ?? "histopathology",
       status: c.status,
       created_at: c.created_at,
       filled: sections.filter((s) => (s.text ?? "").trim()).length,

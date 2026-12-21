@@ -26,7 +26,9 @@ export function buildSttTerms(
     examples?: LabExample[];
   },
   /** Words from this case's earlier sections, listened for ahead of the shared pack. */
-  priorWords: string[] = []
+  priorWords: string[] = [],
+  /** The report type's keyterms (haematology for smears); defaults to the histopathology pack. */
+  packTerms: string[] = packKeyterms()
 ): string[] {
   const templateWords = exampleWords(
     lab.examples ?? [],
@@ -40,7 +42,7 @@ export function buildSttTerms(
     ...lab.templates.flatMap((t) => t.trigger_phrases),
     ...priorWords,
     ...templateWords,
-    ...packKeyterms(),
+    ...packTerms,
   ];
   const seen = new Set<string>();
   const out: string[] = [];
