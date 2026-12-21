@@ -49,6 +49,7 @@ export default function SettingsScreen({
     hidden_report_types: string[];
     section_labels: Record<string, string>;
     smear_year_digits: 2 | 4;
+    smear_prefix: string;
     note_on_abnormal: boolean;
   };
   members: MemberRow[];
@@ -349,6 +350,7 @@ export default function SettingsScreen({
           hidden={lab.hidden_report_types}
           sectionLabels={lab.section_labels}
           smearYearDigits={lab.smear_year_digits}
+          smearPrefix={lab.smear_prefix}
           noteOnAbnormal={lab.note_on_abnormal}
           phrases={reportTypes.phrases}
           isAdmin={isAdmin}

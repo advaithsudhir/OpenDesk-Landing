@@ -132,6 +132,31 @@ export function normaliseDimensions(text: string): string {
 }
 
 /**
+ * Normalises TNM staging to the standard written form: lowercase prefix
+ * (p/c/y/r), uppercase T/N/M, lowercase sub-letters, and a space between the
+ * T, N and M groups. "PT3N1B" / "pT3n1b" → "pT3 N1b"; "ypT2aN0MX" → "ypT2a N0 Mx".
+ */
+export function normaliseTnmStaging(text: string): string {
+  const component = /[pcyr]{0,2}[tnm](?:is|mi|x|\d{1,2})[a-d]*/gi;
+  // A run of one or more components, possibly run together or space-separated.
+  const cluster = /\b(?:[pcyr]{0,2}[tnm](?:is|mi|x|\d{1,2})[a-d]*\s*){1,4}\b/gi;
+  const fix = (p: string): string => {
+    const m = p.match(/^([pcyr]*)([tnm])(is|mi|x|\d{1,2})([a-d]*)$/i);
+    if (!m) return p;
+    return m[1].toLowerCase() + m[2].toUpperCase() + m[3].toLowerCase() + m[4].toLowerCase();
+  };
+  return text.replace(cluster, (run) => {
+    const parts = run.trim().match(component);
+    if (!parts || parts.length < 1) return run;
+    // Only touch it when it really is staging: a T component, or 2+ components.
+    const hasT = parts.some((p) => /^[pcyr]{0,2}t/i.test(p));
+    if (!hasT && parts.length < 2) return run;
+    const trail = /\s$/.test(run) ? " " : "";
+    return parts.map(fix).join(" ") + trail;
+  });
+}
+
+/**
  * All numbers in a text, normalised (2.0 -> 2, 02 -> 2), sorted.
  * Numbers are compared by value on purpose: "2" written as "2.0" to match
  * another dimension (labs.match_decimals) is NOT a number change. Whether

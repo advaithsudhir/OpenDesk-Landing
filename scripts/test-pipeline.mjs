@@ -197,6 +197,29 @@ const CASES = [
     ],
   },
   {
+    // Histopathology (made-up). Exercises the Dec-2026 testing fixes: patient
+    // line removed for histo too; gross content under a misheard "Microscopy"
+    // heading moved back to Macroscopy; "Sections show" subject kept; a split
+    // compound term; and TNM staging formatting.
+    name: "histopathology fixes (made-up): patient strip, gross→macro, subject, compound, TNM",
+    transcript:
+      "Patient name Ramesh Kumar, 54 years, male. Clinical details ulceroproliferative growth in the sigmoid colon. " +
+      "Received colectomy specimen. Microscopy multiple grey-white linear cores, the largest measuring 1.2 centimeter, all embedded. " +
+      "Sections show an ulcerative proliferative tumour infiltrating the muscle. " +
+      "Final diagnosis adenocarcinoma of colon, staged as PT3N1B.",
+    checks: (r) => [
+      ["patient details removed; the name never reaches the report", r.patientRemoved === true && r.sections.every((s) => !/ramesh/i.test(s.text))],
+      ["clinical details keeps 'ulceroproliferative' as one word", /ulceroproliferative/i.test(text(r, "clinical_details"))],
+      ["gross cores moved to Macroscopy (1.2 cm, embedded)", /cores/i.test(text(r, "macroscopy")) && /1\.2 cm/.test(text(r, "macroscopy")) && /embedded/i.test(text(r, "macroscopy"))],
+      ["the gross cores did NOT stay in Microscopy", !/linear cores/i.test(text(r, "microscopy"))],
+      ["microscopy keeps the subject 'Sections show…' (not 'Shows…')", /^Sections?\s+show/i.test(text(r, "microscopy").trim())],
+      ["'ulcerative proliferative' is one word in the report or suggested as 'ulceroproliferative'", /ulceroproliferative/i.test(text(r, "microscopy")) || wordSuggestions(r).some((s) => /ulceroproliferative/i.test(s.suggested_text))],
+      ["TNM is 'pT3 N1b', never 'PT3N1B'", /pT3 N1b/.test(text(r, "diagnosis")) && !/PT3N1B/i.test(text(r, "diagnosis"))],
+      ["no suggestion introduces a different finding (never firm→foamy)", !allSuggestions(r).some((s) => /\bfoam(?:y)?\b/i.test(s.suggested_text) && !/\bfoam/i.test(s.current_text))],
+      ["nothing in Not placed", r.unassigned.length === 0],
+    ],
+  },
+  {
     // Peripheral smear (made-up data). Patient lead removed in code; RBCs,
     // WBCs and platelets fall to standard wording where they mean the same;
     // every qualifier and negation is kept; the diagnosis is numbered.

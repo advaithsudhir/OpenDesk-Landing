@@ -80,14 +80,14 @@ export type ReportType = {
   numberLabel?: string;
   /** How the case number is formatted; "smear" writes "PBF 361/26" with a lab year setting. */
   numberFormat?: "smear";
+  /** Default letter prefix for a "smear" number (e.g. "PBF"); a lab can override it. A close mishearing (PB, PF, PBS, "P B F") is normalised to it. */
+  numberPrefix?: string;
   /** Placeholder / example shown under the case-number field. */
   numberHint?: string;
   /** Report layout for copy and email. Default "stacked" (histopathology). */
   reportLayout?: "stacked" | "two_column";
   /** Appended to the email subject after the number, e.g. " – Peripheral smear". */
   subjectSuffix?: string;
-  /** Remove a leading patient line (name / age / sex) in code before AI and storage. */
-  stripPatientLead?: boolean;
   /** Speech-to-text keyterms for this type. Falls back to the histopathology pack. */
   sttKeyterms?: string[];
   /** Reference vocabulary groups shown to the Segmenter (recognition only). */
@@ -109,6 +109,15 @@ export type ReportType = {
    * belong in `section` unless said under the `unlessUnder` heading.
    */
   negativeFindings?: { patterns: string[]; section: string; unlessUnder: string };
+
+  /**
+   * A misheard "Impression" (e.g. heard as "in") can glue a diagnosis clause
+   * onto the end of the previous section's sentence. When a `cues` word is seen
+   * mid-sentence, the word right after it is not in `stopAfter`, and the rest of
+   * the sentence contains one of `signals`, the clause after the cue is split
+   * off into `section` (the cue word is dropped as the misheard heading).
+   */
+  impressionReattach?: { cues: string[]; signals: string[]; stopAfter: string[]; section: string };
 };
 
 export const sectionKeys = (rt: ReportType) => [...rt.sections].sort((a, b) => a.order - b.order).map((s) => s.key);

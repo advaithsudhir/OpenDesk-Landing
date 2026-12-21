@@ -181,6 +181,33 @@ export function segmentTranscript(
       if (endsSentence(lastToken)) close();
       continue;
     }
+    // Diagnosis reattach: a misheard "Impression" (e.g. "in") joining an
+    // impression clause onto the previous section's sentence. Split it back
+    // to the diagnosis section when the clause clearly reads as an impression.
+    const re = rt.impressionReattach;
+    if (
+      re &&
+      cur.length > 0 &&
+      curHeading !== re.section &&
+      under !== re.section &&
+      re.cues.includes(normed[i]) &&
+      !re.stopAfter.includes(normed[i + 1] ?? "")
+    ) {
+      // The rest of this sentence, from the word after the cue.
+      const rest: string[] = [];
+      for (let j = i + 1; j < tokens.length; j++) {
+        rest.push(normed[j]);
+        if (endsSentence(tokens[j])) break;
+      }
+      const restText = rest.join(" ");
+      if (re.signals.some((s) => restText.includes(s))) {
+        close(); // end the previous section's segment
+        removed.push(tokens[i]); // the misheard "Impression"
+        curHeading = re.section;
+        i += 1;
+        continue;
+      }
+    }
     cur.push(tokens[i]);
     if (endsSentence(tokens[i])) close();
     i++;

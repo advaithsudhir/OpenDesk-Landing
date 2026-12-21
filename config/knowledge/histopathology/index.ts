@@ -167,6 +167,11 @@ export const MISHEARINGS: Mishearing[] = [
   { pattern: "\\b(?:wild|wile|white) local excision\\b", suggestion: "wide local excision", reason: "probably \"wide local excision\"" },
   { pattern: "\\bat section (shows|lobulated|grey|gray|is|shows:)\\b", suggestion: "cut section $1", reason: "\"at section\" is probably \"cut section\"" },
   { pattern: "\\bgrey tan\\b", suggestion: "grey-tan", reason: "spelling: \"grey-tan\"" },
+  // Compound terms split into two words by speech-to-text.
+  { pattern: "\\bulcer(?:ative|o)?[\\s-]+proliferative\\b", suggestion: "ulceroproliferative", reason: "one word: \"ulceroproliferative\"" },
+  { pattern: "\\bfibro[\\s-]+collagenous\\b", suggestion: "fibrocollagenous", reason: "one word: \"fibrocollagenous\"" },
+  { pattern: "\\bfibro[\\s-]+fatty\\b", suggestion: "fibrofatty", reason: "one word: \"fibrofatty\"" },
+  { pattern: "\\bpolypoid[\\s-]+al\\b", suggestion: "polypoidal", reason: "one word: \"polypoidal\"" },
   // Spoken abbreviations that come out as separate words or another script.
   { pattern: "\\bar so\\b", suggestion: "RSO", reason: "\"ar so\" is probably \"RSO\" (right salpingo-oophorectomy)" },
   { pattern: "\\bel so\\b", suggestion: "LSO", reason: "\"el so\" is probably \"LSO\" (left salpingo-oophorectomy)" },
@@ -221,6 +226,20 @@ export const POLYP_TERMS = [
   "pseudomembrane", "pseudostratified", "pseudocyst",
 ];
 
+/**
+ * Terms written as a single word, never split. Speech-to-text often hears
+ * them as two words ("ulcerative proliferative", "fibro collagenous"); they
+ * are keyterms (so STT listens for them) and reference vocabulary (so the
+ * Cleaner spells them as one word). See also the MISHEARINGS that join the
+ * common split forms.
+ */
+export const COMPOUND_TERMS = [
+  "ulceroproliferative", "polypoidal", "fibrocollagenous", "fibrocollagenised", "fibrofatty", "fibromuscular",
+  "fibrovascular", "fibroadipose", "haemorrhagic", "hemorrhagic", "mucopurulent", "mucohaemorrhagic",
+  "corticomedullary", "nodulocystic", "papillomatous", "osteocartilaginous", "fibrocalcific",
+  "mucinous", "myxoid", "perivascular", "periductal", "clinicopathological",
+];
+
 export function packKeyterms(): string[] {
   return [
     ...["bit", "bits", "firm", "cassette", "cassettes", "formalin", "cores", "linear", "cystic", "excision"],
@@ -228,6 +247,7 @@ export function packKeyterms(): string[] {
     ...POLYP_TERMS,
     ...ABBREVIATIONS.flatMap((a) => [a.short, a.full]),
     ...SPECIMEN_TYPES.map((s) => s.type),
+    ...COMPOUND_TERMS,
     ...MICROSCOPY_PHRASES.filter((p) => p.split(" ").length <= 3),
     ...Object.values(DIAGNOSES_BY_SITE).flat(),
     ...SITES.flatMap((s) => s.aliases),
@@ -245,7 +265,7 @@ export function referenceVocabulary() {
     specimenTypes: uniq(SPECIMEN_TYPES.flatMap((s) => [s.type, ...s.aliases])),
     sites: uniq([...SITES.flatMap((s) => s.aliases), ...LATERALITY]),
     grossing: uniq(GROSSING_PHRASES),
-    microscopy: uniq([...MICROSCOPY_PHRASES, ...POLYP_TERMS]),
+    microscopy: uniq([...MICROSCOPY_PHRASES, ...POLYP_TERMS, ...COMPOUND_TERMS]),
     diagnoses: uniq(Object.values(DIAGNOSES_BY_SITE).flat()),
   };
 }

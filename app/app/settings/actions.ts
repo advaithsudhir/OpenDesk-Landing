@@ -211,6 +211,12 @@ export async function setSmearYearDigits(digits: 2 | 4): Promise<ActionResult> {
   return mergeTypeSetting("peripheral_smear", { year_digits: digits === 4 ? 4 : 2 });
 }
 
+/** The smear sample-number letter prefix (e.g. "PBF"); a close mishearing is normalised to it. Admin only. */
+export async function setSmearPrefix(prefix: string): Promise<ActionResult> {
+  const value = prefix.trim().toUpperCase().replace(/[^A-Z]/g, "").slice(0, 6);
+  return mergeTypeSetting("peripheral_smear", { prefix: value });
+}
+
 /** Whether the Note ("Clinical correlation is advised.") is offered by default on abnormal smears. Admin only. */
 export async function setNoteOnAbnormal(on: boolean): Promise<ActionResult> {
   return mergeTypeSetting("peripheral_smear", { note_default_on_abnormal: !!on });

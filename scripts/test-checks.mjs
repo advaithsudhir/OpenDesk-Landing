@@ -7,14 +7,15 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { histopathology, peripheralSmear, REPORT_TYPES, sectionKeys, sttContextFor } from "../config/report-types/index.ts";
-import { checkTemplateUse, fillTemplate, isFillerOnly, normaliseDimensions, runReportChecks, findNonLatin } from "../reportChecks.ts";
+import { checkTemplateUse, fillTemplate, isFillerOnly, normaliseDimensions, normaliseTnmStaging, runReportChecks, findNonLatin } from "../reportChecks.ts";
 import { MISSING_REASON, resolveAssignments } from "../lib/pipeline/assign.ts";
 import { findBiopsyNumber, formatSmearNumber, isBiopsyLeadOnly, removeWordSequence, spokenToId } from "../lib/pipeline/biopsy.ts";
 import { stripPatientLead } from "../lib/pipeline/patientDetails.ts";
 import { segmentTranscript, withoutHint } from "../lib/pipeline/segment.ts";
 import { cleanSpecimenLabel, labelIsAutomatic, specimenLabelFrom } from "../lib/pipeline/specimen.ts";
 import { buildSttTerms, estimateTokens, MAX_TERM_TOKENS, MAX_TERMS } from "../lib/pipeline/sttTerms.ts";
-import { ABBREVIATIONS, detectSpecimen, KNOWLEDGE_PACK_STATUS, packKeyterms, POLYP_TERMS, SCRIPT_FIXES } from "../config/knowledge/histopathology/index.ts";
+import { ABBREVIATIONS, COMPOUND_TERMS, detectSpecimen, KNOWLEDGE_PACK_STATUS, MISHEARINGS as HISTO_MISHEARINGS, packKeyterms, POLYP_TERMS, SCRIPT_FIXES } from "../config/knowledge/histopathology/index.ts";
+import { MISHEARINGS as HAEM_MISHEARINGS } from "../config/knowledge/haematology/index.ts";
 import { aggregateEditRules, deidentify, diffEdits, findMishearings, formatExamples, invertedFindingSuggestions, pickExamples } from "../lib/pipeline/labLearning.ts";
 import { renderReview, REVIEW_PATH } from "./build-knowledge-review.mjs";
 import { BACKUP_MARK, transcribe } from "../lib/pipeline/stt.ts";
@@ -28,7 +29,7 @@ import { isSafePreference, classifyPreference, candidatePreferences, applyLabPre
 import { wordAlternatives } from "../lib/app/wordAlternatives.ts";
 import { scoreSection, scoreLab } from "../lib/eval/rerunScore.ts";
 import { textKeyterms } from "../lib/pipeline/labLearning.ts";
-import { hasCriticalTerm, isCriticalSuggestion } from "../lib/pipeline/criticalTerms.ts";
+import { hasCriticalTerm, introducesFinding, isCriticalSuggestion } from "../lib/pipeline/criticalTerms.ts";
 import { keepAllAsSaid } from "../lib/pipeline/suggestionService.ts";
 import { DISCARD_QUESTION, leavesPage, listUrlFor } from "../lib/app/navState.ts";
 import { deidentifyDeep, deidentifyText, leftoverIdentifiers } from "../lib/eval/deidentify.ts";
@@ -1495,7 +1496,6 @@ test("peripheral_smear has the 5 sections in order, diagnosis bold", () => {
   assert.equal(peripheralSmear.numberLabel, "P Smear No.");
   assert.equal(peripheralSmear.numberFormat, "smear");
   assert.equal(peripheralSmear.reportLayout, "two_column");
-  assert.equal(peripheralSmear.stripPatientLead, true);
 });
 test("peripheral_smear is registered and findable", () => {
   assert.equal(REPORT_TYPES.peripheral_smear, peripheralSmear);
@@ -1514,29 +1514,87 @@ test("per-section speech-to-text context differs by section", () => {
   assert.equal(sttContextFor(peripheralSmear, null), peripheralSmear.sttContext);
 });
 
+console.log("smear: a misheard 'Impression' ('in') is split back to Diagnosis");
+test("'Platelets are adequate in <impression>' splits the impression into Diagnosis", () => {
+  const seg = segmentTranscript(
+    "Platelets are adequate in microcytic hypochromic anaemia suggestive of iron deficiency.",
+    peripheralSmear
+  );
+  const texts = seg.segments.map((s) => s.text);
+  assert.ok(texts.some((t) => /^Platelets are adequate$/i.test(t.trim())), "platelets finding stands alone");
+  const diag = seg.segments.find((s) => s.heading === "diagnosis");
+  assert.ok(diag && /microcytic hypochromic anaemia suggestive of iron deficiency/i.test(diag.text), "impression goes to diagnosis");
+  assert.ok(seg.segments.every((s) => !/\bin microcytic\b/i.test(s.text)), "the misheard 'in' is dropped");
+});
+test("'adequate in number' is NOT split (no impression signal, 'number' is a stop word)", () => {
+  const seg = segmentTranscript("Platelets are adequate in number on smear.", peripheralSmear);
+  assert.ok(seg.segments.some((s) => /adequate in number on smear/i.test(s.text)), "kept as one finding");
+  assert.ok(!seg.segments.some((s) => s.heading === "diagnosis"), "nothing sent to diagnosis");
+});
+test("'reduced in severe cases' is NOT split (no 'suggestive of' / 'consistent with')", () => {
+  const seg = segmentTranscript("Platelets are reduced in severe cases.", peripheralSmear);
+  assert.ok(!seg.segments.some((s) => s.heading === "diagnosis"));
+});
+
 console.log("formatSmearNumber");
 test("spoken 'PBF 361 slash 26' becomes 'PBF 361/26'", () => {
-  assert.equal(formatSmearNumber("PBF 361 slash 26"), "PBF 361/26");
+  assert.equal(formatSmearNumber("PBF 361 slash 26").number, "PBF 361/26");
 });
 test("accepts 'PBF 361/26' and 'PBF 361/2026', two-digit year by default", () => {
-  assert.equal(formatSmearNumber("PBF 361/26"), "PBF 361/26");
-  assert.equal(formatSmearNumber("PBF 361/2026"), "PBF 361/26");
+  assert.equal(formatSmearNumber("PBF 361/26").number, "PBF 361/26");
+  assert.equal(formatSmearNumber("PBF 361/2026").number, "PBF 361/26");
 });
 test("four-digit year setting writes the full year", () => {
-  assert.equal(formatSmearNumber("PBF 361/26", 4), "PBF 361/2026");
-  assert.equal(formatSmearNumber("PBF 361/2026", 4), "PBF 361/2026");
+  assert.equal(formatSmearNumber("PBF 361/26", { yearDigits: 4 }).number, "PBF 361/2026");
+  assert.equal(formatSmearNumber("PBF 361/2026", { yearDigits: 4 }).number, "PBF 361/2026");
 });
 test("empty number is null", () => {
-  assert.equal(formatSmearNumber(""), null);
-  assert.equal(formatSmearNumber(null), null);
+  assert.equal(formatSmearNumber("").number, null);
+  assert.equal(formatSmearNumber(null).number, null);
+});
+test("a misheard prefix (PB, PF, PBS, 'P B F', 'PBF-') is normalised to the lab's prefix", () => {
+  for (const heard of ["PB 361 slash 26", "PF 361/26", "PBS 361/26", "P B F 361/26", "PBF- 361/26"]) {
+    const r = formatSmearNumber(heard, { prefix: "PBF" });
+    assert.equal(r.number, "PBF 361/26", `"${heard}" -> PBF 361/26`);
+  }
+  // Only "P B F" and "PBF-" were already exactly PBF; the mishearings are flagged.
+  assert.equal(formatSmearNumber("PB 361/26", { prefix: "PBF" }).prefixNormalized, true);
+  assert.equal(formatSmearNumber("PF 361/26", { prefix: "PBF" }).prefixNormalized, true);
+  assert.equal(formatSmearNumber("PBS 361/26", { prefix: "PBF" }).prefixNormalized, true);
+});
+test("the correct prefix is not flagged, and an unrelated prefix is left alone", () => {
+  assert.equal(formatSmearNumber("PBF 361/26", { prefix: "PBF" }).prefixNormalized, false);
+  const other = formatSmearNumber("XYZ 361/26", { prefix: "PBF" });
+  assert.equal(other.number, "XYZ 361/26", "a clearly different prefix is kept");
+  assert.equal(other.prefixNormalized, false);
 });
 
 console.log("stripPatientLead (patient identity never reaches AI, storage or logs)");
-test("removes a leading name / age / sex line", () => {
+test("name first: removes a leading name / age / sex line", () => {
   const r = stripPatientLead("Anaka, 9-year-old female child. RBC cells are normochromic and normocytic.");
   assert.equal(r.removed, true);
   assert.ok(!/anaka/i.test(r.text), "the name is gone");
   assert.match(r.text, /^RBC cells/);
+});
+test("number first then name: the sample number is kept, the patient line removed", () => {
+  const r = stripPatientLead("PBF 361 slash 26. Anaka, 9-year-old female child. RBC cells are normocytic.");
+  assert.equal(r.removed, true);
+  assert.ok(!/anaka/i.test(r.text), "the name is gone");
+  assert.match(r.text, /^PBF 361 slash 26\./, "the sample number stays");
+  assert.match(r.text, /RBC cells are normocytic/);
+});
+test("'patient name is …' is removed even without an age or sex", () => {
+  const r = stripPatientLead("Patient name is Ramesh. Platelets are adequate on smear.");
+  assert.equal(r.removed, true);
+  assert.ok(!/ramesh/i.test(r.text));
+  assert.match(r.text, /^Platelets/);
+});
+test("a patient line part-way through the dictation is still removed", () => {
+  const r = stripPatientLead("WBC shows mild leukocytosis. Anaka, 9-year-old female child. Platelets adequate.");
+  assert.equal(r.removed, true);
+  assert.ok(!/anaka/i.test(r.text), "the name is gone");
+  assert.match(r.text, /^WBC shows mild leukocytosis\./);
+  assert.match(r.text, /Platelets adequate/);
 });
 test("removes an age/sex slash lead like '9/F'", () => {
   const r = stripPatientLead("9/F. Platelets are adequate.");
@@ -1548,9 +1606,28 @@ test("a real finding is never removed (no age, no sex)", () => {
   assert.equal(r.removed, false);
   assert.equal(r.text, "No blast cells seen. Platelets adequate.");
 });
+test("a finding with a duration ('for 2 years') has an age but no sex, so it stays", () => {
+  const r = stripPatientLead("Pancytopenia for 2 years. Platelets are reduced.");
+  assert.equal(r.removed, false);
+});
+test("a finding with a sex word but no age ('female predominance') stays", () => {
+  const r = stripPatientLead("Female predominance of lymphocytes. Platelets adequate.");
+  assert.equal(r.removed, false);
+});
 test("a lone bare name is too risky to strip on its own", () => {
   const r = stripPatientLead("Ramesh Kumar. RBCs normocytic.");
   assert.equal(r.removed, false);
+});
+test("histopathology: 'Patient name Ramesh Kumar, 54 years, male' is removed from Clinical details", () => {
+  const r = stripPatientLead("Patient name Ramesh Kumar, 54 years, male. Known case of psoriasis.");
+  assert.equal(r.removed, true);
+  assert.ok(!/ramesh/i.test(r.text), "the name is gone");
+  assert.match(r.text, /^Known case of psoriasis\./);
+});
+test("histopathology: 'Patient name Ramesh Kumar' is removed even without an age or sex", () => {
+  const r = stripPatientLead("Patient name Ramesh Kumar. Skin biopsy.");
+  assert.equal(r.removed, true);
+  assert.ok(!/ramesh/i.test(r.text));
 });
 
 console.log("smear safety terms are checked like critical terms");
@@ -1631,6 +1708,63 @@ test("histopathology email is unchanged: stacked, 'Biopsy number', no suffix", (
   assert.match(email.html, /Histopathology Report/);
   assert.match(email.html, /Biopsy number/);
   assert.ok(!/<table/.test(email.html), "histopathology stays stacked");
+});
+
+/* ------------------------------------------------------------------ */
+console.log("Histopathology testing fixes");
+
+console.log("a suggestion never introduces a different finding");
+test("'filled firm' is never 'corrected' to 'foamy firm' (introduces a finding)", () => {
+  assert.equal(introducesFinding("filled firm", "foamy firm"), true);
+  // Removing the stray word (keeping the real finding) is fine.
+  assert.equal(introducesFinding("filled firm area", "firm area"), false);
+});
+test("flipping one critical/finding word to another is blocked", () => {
+  assert.equal(introducesFinding("benign lesion", "malignant lesion"), true);
+  assert.equal(introducesFinding("firm cut surface", "foam cut surface"), true);
+});
+test("a plain recognition / spelling fix that adds no finding is allowed", () => {
+  assert.equal(introducesFinding("grey wide", "grey-white"), false); // colour, not a finding word
+  assert.equal(introducesFinding("casette", "cassette"), false);
+  assert.equal(introducesFinding("lymph note", "lymph node"), false);
+});
+test("the foam/firm pack rule is one-way (foam/foamy→firm, never firm→foam)", () => {
+  const all = [...HISTO_MISHEARINGS, ...HAEM_MISHEARINGS];
+  assert.ok(!all.some((m) => /\bfirm\b/i.test(m.pattern) && /foam/i.test(m.suggestion)), "no firm→foam rule");
+  assert.ok(all.some((m) => /foam/i.test(m.pattern) && /\bfirm\b/i.test(m.suggestion)), "foam→firm exists");
+});
+
+console.log("TNM staging format (pT3 N1b)");
+test("'PT3N1B' becomes 'pT3 N1b'", () => {
+  assert.equal(normaliseTnmStaging("Tumour is PT3N1B overall."), "Tumour is pT3 N1b overall.");
+});
+test("spaces and prefixes are normalised; MX / Nx stay", () => {
+  assert.equal(normaliseTnmStaging("ypT2aN0MX"), "ypT2a N0 Mx");
+  assert.equal(normaliseTnmStaging("pT3 N1b"), "pT3 N1b");
+});
+test("ordinary words and dimensions are left alone", () => {
+  assert.equal(normaliseTnmStaging("Tissue measuring 2 × 3 cm, no mitoses."), "Tissue measuring 2 × 3 cm, no mitoses.");
+  assert.equal(normaliseTnmStaging("The nodule"), "The nodule");
+});
+
+console.log("compound terms stay one word");
+test("the compound terms are keyterms and reference vocabulary", () => {
+  const keys = packKeyterms().map((t) => t.toLowerCase());
+  for (const t of ["ulceroproliferative", "polypoidal", "fibrocollagenous", "haemorrhagic"]) {
+    assert.ok(keys.includes(t), `keyterm: ${t}`);
+    assert.ok(COMPOUND_TERMS.includes(t), `in COMPOUND_TERMS: ${t}`);
+  }
+});
+test("a split 'ulcerative proliferative' is suggested as one word", () => {
+  const hits = findMishearings(histopathology.commonMishearings, "An ulcerative proliferative growth.");
+  assert.ok(hits.some((h) => /ulceroproliferative/i.test(h.suggested_text)), "ulceroproliferative suggested");
+});
+
+console.log("gross content fits Macroscopy, not Microscopy (gross→macro correction)");
+test("'Multiple grey-white linear cores … 1.2 cm … embedded' reads as gross, not micro", () => {
+  const t = "Multiple grey-white linear cores, largest measured 1.2 cm, all embedded.";
+  assert.equal(fitsSection("macroscopy", t), true);
+  assert.equal(fitsSection("microscopy", t), false);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

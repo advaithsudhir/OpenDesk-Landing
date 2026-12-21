@@ -108,24 +108,77 @@ export function findBiopsyNumber(transcript: string, pattern: string | null): Bi
   return null;
 }
 
+/** Levenshtein edit distance between two short strings. */
+function editDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  const d = Array.from({ length: m + 1 }, (_, i) => [i, ...Array(n).fill(0)]);
+  for (let j = 0; j <= n; j++) d[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+    }
+  }
+  return d[m][n];
+}
+
+/** Is `heard` a subsequence of `canon` (letters in order, gaps allowed)? */
+function isSubsequence(heard: string, canon: string): boolean {
+  let i = 0;
+  for (const c of canon) if (heard[i] === c) i++;
+  return i === heard.length;
+}
+
+/**
+ * A heard letter prefix is a "close variant" of the lab's configured one when
+ * it is a short mishearing: a subsequence either way ("PB", "PF", "BF" for
+ * "PBF"), or within one edit ("PBS" → "PBF"). "P B F" already compacts to
+ * "PBF", and punctuation ("PBF-") is dropped before comparison.
+ */
+export function isClosePrefix(heard: string, canon: string): boolean {
+  if (!heard || !canon) return false;
+  if (heard === canon) return true;
+  if (Math.abs(heard.length - canon.length) > 2) return false;
+  if (isSubsequence(heard, canon) || isSubsequence(canon, heard)) return true;
+  return editDistance(heard, canon) <= 1;
+}
+
+export type SmearNumber = { number: string | null; prefixNormalized: boolean };
+
 /**
  * Formats a peripheral-smear sample number ("P Smear No.") like "PBF 361/26".
  * Accepts the spoken form ("PBF 361 slash 26") and both year lengths; the
  * lab's year setting (2 or 4 digits) decides how the year is written. A space
  * separates the letter prefix from the running number, as labs write it.
+ *
+ * When `prefix` is given (the lab's configured smear prefix) and the heard
+ * prefix is a close mishearing of it (PB, PF, PBS, "P B F"...), it is
+ * normalised to the configured prefix and `prefixNormalized` is set, so the
+ * caller can show "Heard: …" and ask the doctor to confirm.
  */
-export function formatSmearNumber(raw: string | null, yearDigits: 2 | 4 = 2): string | null {
-  if (!raw || !raw.trim()) return null;
+export function formatSmearNumber(
+  raw: string | null,
+  opts: { yearDigits?: 2 | 4; prefix?: string } = {}
+): SmearNumber {
+  if (!raw || !raw.trim()) return { number: null, prefixNormalized: false };
+  const yearDigits = opts.yearDigits === 4 ? 4 : 2;
+  const canon = (opts.prefix ?? "").replace(/[^A-Za-z]/g, "").toUpperCase();
   const compact = spokenToId(raw.split(/\s+/)); // "PBF 361 slash 26" -> "PBF361/26"
   const m = compact.match(/^([A-Z]*)(\d+)\/(\d+)$/);
-  if (!m) return compact.replace(/\s+/g, " ").trim().toUpperCase();
-  const prefix = m[1];
+  if (!m) return { number: compact.replace(/\s+/g, " ").trim().toUpperCase(), prefixNormalized: false };
+  let prefix = m[1];
+  let prefixNormalized = false;
+  if (canon && prefix && prefix !== canon && isClosePrefix(prefix, canon)) {
+    prefix = canon;
+    prefixNormalized = true;
+  }
   const main = m[2].replace(/^0+(?=\d)/, "");
   let year = m[3].replace(/^0+(?=\d)/, "");
   if (yearDigits === 2 && year.length > 2) year = year.slice(-2);
   else if (yearDigits === 4 && year.length === 2) year = `20${year}`;
   year = year.padStart(yearDigits, "0");
-  return `${prefix ? `${prefix} ` : ""}${main}/${year}`;
+  return { number: `${prefix ? `${prefix} ` : ""}${main}/${year}`, prefixNormalized };
 }
 
 /**

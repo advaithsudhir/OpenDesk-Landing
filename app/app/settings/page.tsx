@@ -144,6 +144,10 @@ export default async function SettingsPage() {
           hidden_report_types: lab.hidden_report_types ?? [],
           section_labels: lab.section_labels ?? {},
           smear_year_digits: smearSettings.year_digits === 4 ? 4 : 2,
+          smear_prefix:
+            typeof smearSettings.prefix === "string" && smearSettings.prefix
+              ? (smearSettings.prefix as string)
+              : REPORT_TYPES.peripheral_smear?.numberPrefix ?? "PBF",
           note_on_abnormal: smearSettings.note_default_on_abnormal !== false,
         }}
         members={members.map((m) => {

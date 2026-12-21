@@ -93,7 +93,10 @@ export const histopathology: ReportType = {
     "Compound colours are one word joined with a hyphen, never separated by a comma: \"grey black\" → \"grey-black\". Likewise grey-brown, grey-white, grey-tan, yellow-white, red-brown. \"gray\" → \"grey\".",
     "\"c/s\", \"C S\", \"c s\" (as an abbreviation) → \"cut section\". \"C/S grey white\" → \"Cut section grey-white.\"",
     "Ordinals stay as words: \"third toe\", \"second finger\", \"first metatarsal\" — never \"3rd toe\".",
+    "Keep the subject when a lead word is a heading: never reduce \"Sections show a cyst…\" to \"Shows a cyst…\" or \"Received a specimen…\" to \"A specimen…\". If removing a label would leave a sentence starting with a bare verb, keep the subject (\"Sections show…\", \"The specimen shows…\").",
+    "Keep compound medical terms as one word: \"ulceroproliferative\" (not \"ulcerative proliferative\" or \"ulcero proliferative\"), \"polypoidal\", \"fibrocollagenous\", \"fibrofatty\", \"fibromuscular\", \"haemorrhagic\". Do not split or hyphenate them.",
     "diagnosis section: one diagnosis per line. If the lab style in TEMPLATES uses \"- \" before additional lines, follow it.",
+    "TNM staging is written \"pT3 N1b\": lowercase prefix (p/c/y/r), uppercase T/N/M, a space between the T, N and M groups, lowercase sub-letters — never \"PT3N1B\".",
   ],
 
   sttContext: "Histopathology grossing and microscopy dictation, Indian English.",

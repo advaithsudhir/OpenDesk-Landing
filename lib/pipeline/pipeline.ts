@@ -8,11 +8,12 @@
 // API routes do) and never logs any text.
 
 import { sectionKeys, sectionLabel, type ReportType } from "../../config/report-types";
-import { checkTemplateUse, fillTemplate, isFillerOnly, runReportChecks, templateBlanks } from "../../reportChecks";
+import { checkTemplateUse, fillTemplate, isFillerOnly, normaliseTnmStaging, runReportChecks, templateBlanks } from "../../reportChecks";
 import { BIOPSY, NOT_PLACED, resolveAssignments, type Assignment } from "./assign";
 import { findBiopsyNumber, formatSmearNumber, isBiopsyLeadOnly, matchesPattern, removeWordSequence } from "./biopsy";
 import { callClaude } from "./claude";
 import { aiModels } from "./config";
+import { introducesFinding } from "./criticalTerms";
 import {
   checkerLabContext,
   checkerSchema,
@@ -119,9 +120,10 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
   const { lab, mode, reportType: rt } = input;
   const keys = sectionKeys(rt);
   const models = aiModels();
-  // Patient name / age / sex that opens a smear dictation is removed here,
-  // before the AI sees it and before any text is stored.
-  const stripped = rt.stripPatientLead ? stripPatientLead(input.transcript.trim()) : { text: input.transcript.trim(), removed: false };
+  // A patient line (name / age / sex) is removed here for EVERY report type,
+  // before the AI sees it and before any text is stored. Patient identity
+  // comes from the lab system, never the dictation.
+  const stripped = stripPatientLead(input.transcript.trim());
   const transcript = stripped.text;
   const patientRemoved = stripped.removed;
   const existing = (k: string) => input.existing[k] ?? "";
@@ -273,9 +275,14 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
     let segId = data.biopsy.segment_id;
     let suggested = false;
     if (rt.numberFormat === "smear") {
-      // "PBF 361/26", keeping the space; the lab's year setting (2 or 4 digits).
+      // "PBF 361/26", keeping the space; the lab's year setting (2 or 4 digits)
+      // and smear prefix (default from the report type). A misheard prefix
+      // (PB, PF...) is normalised and the number marked for the doctor to confirm.
       const yearDigits = Number(lab.typeSettings?.[rt.id]?.year_digits) === 4 ? 4 : 2;
-      number = formatSmearNumber(data.biopsy.number ?? data.biopsy.spoken, yearDigits);
+      const prefix = String(lab.typeSettings?.[rt.id]?.prefix || rt.numberPrefix || "");
+      const smear = formatSmearNumber(data.biopsy.number ?? data.biopsy.spoken, { yearDigits, prefix });
+      number = smear.number;
+      if (smear.prefixNormalized) suggested = true; // confirm screen shows "Heard: …"
     } else {
       number = data.biopsy.number ? data.biopsy.number.replace(/\s+/g, "").toUpperCase() : null;
       if (!number || matchesPattern(number, lab.biopsyPattern) === false) {
@@ -363,6 +370,27 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
       consumed.add(a.segment_id);
       const text = segments.get(a.segment_id)!.text;
       if (!isFillerOnly(text)) unassigned.push({ text, reason: a.reason || "not report content", likely_section: a.second_choice });
+    }
+
+    // 6b. Gross description routed to Microscopy on a new/empty case belongs in
+    // Macroscopy ("macroscopy" is often heard as "microscopy"). Move it back
+    // when it clearly reads as gross and not microscopy, and Macroscopy is open.
+    if (allowed.includes("macroscopy") && !filled.includes("macroscopy")) {
+      assignments = assignments.map((a) => {
+        if (a.section !== "microscopy" || consumed.has(a.segment_id)) return a;
+        const t = segments.get(a.segment_id)!.text;
+        if (fitsSection("macroscopy", t) && !fitsSection("microscopy", t)) {
+          return {
+            ...a,
+            section: "macroscopy",
+            how: "meaning",
+            confidence: "medium",
+            second_choice: "microscopy",
+            reason: "gross description; 'microscopy' was probably misheard for 'macroscopy'",
+          };
+        }
+        return a;
+      });
     }
   }
 
@@ -472,6 +500,7 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
       const pref = applyLabPreferences(piece, lab.preferences ?? []);
       piece = pref.text;
       prefApplied.push(...pref.applied);
+      piece = normaliseTnmStaging(piece); // "PT3N1B" → "pT3 N1b"
       const sep = text && !text.endsWith("\n") ? " " : "";
       const start = text.length + sep.length;
       text = text + sep + piece;
@@ -501,6 +530,10 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
     for (const s of reply?.suggestions ?? []) {
       const span = spans.get(s.segment_id);
       if (!span || !s.current_text.trim() || s.current_text.trim() === s.suggested_text.trim()) continue;
+      // A word suggestion must never bring in a finding that wasn't said
+      // (e.g. "filled firm" → "foamy firm"): drop it. The doctor's real word
+      // stays; only the pack's one-way corrections may introduce a word.
+      if (introducesFinding(s.current_text, s.suggested_text)) continue;
       let at = span.text.indexOf(s.current_text);
       if (at < 0) at = span.text.toLowerCase().indexOf(s.current_text.toLowerCase());
       if (at < 0) continue;

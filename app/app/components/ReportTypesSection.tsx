@@ -7,6 +7,7 @@ import {
   setHiddenReportTypes,
   setNoteOnAbnormal,
   setSectionLabel,
+  setSmearPrefix,
   setSmearYearDigits,
   type ActionResult,
 } from "../settings/actions";
@@ -27,6 +28,7 @@ export default function ReportTypesSection({
   hidden,
   sectionLabels,
   smearYearDigits,
+  smearPrefix,
   noteOnAbnormal,
   phrases,
   isAdmin,
@@ -38,6 +40,7 @@ export default function ReportTypesSection({
   hidden: string[];
   sectionLabels: Record<string, string>;
   smearYearDigits: 2 | 4;
+  smearPrefix: string;
   noteOnAbnormal: boolean;
   phrases: StandardPhraseRow[];
   isAdmin: boolean;
@@ -50,6 +53,7 @@ export default function ReportTypesSection({
   const [labelEdits, setLabelEdits] = useState<Record<string, string>>({});
   // New-phrase text per report type.
   const [newPhrase, setNewPhrase] = useState<Record<string, string>>({});
+  const [prefix, setPrefix] = useState(smearPrefix);
 
   const run = (action: () => Promise<ActionResult>, done?: string) =>
     startTransition(async () => {
@@ -142,9 +146,36 @@ export default function ReportTypesSection({
                 );
               })}
 
-              {/* Smear-only: year format and note default (admin). */}
+              {/* Smear-only: sample-number prefix, year format and note default (admin). */}
               {rt.isSmear && (
                 <>
+                  <form
+                    className={`${styles.fieldRow} ${styles.rowDivided}`}
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      run(() => setSmearPrefix(prefix), "Sample-number prefix saved.");
+                    }}
+                  >
+                    <label htmlFor="smear-prefix" className={styles.fieldLabel}>
+                      Sample-number prefix
+                    </label>
+                    <input
+                      id="smear-prefix"
+                      className={styles.fieldInput}
+                      value={prefix}
+                      onChange={(e) => setPrefix(e.target.value.toUpperCase())}
+                      placeholder="PBF"
+                      disabled={!isAdmin || pending}
+                      autoCapitalize="characters"
+                      autoCorrect="off"
+                      maxLength={6}
+                    />
+                    {isAdmin && prefix.trim().toUpperCase() !== smearPrefix && (
+                      <button type="submit" className={`${styles.textButton} ${styles.textButtonStrong}`} disabled={pending}>
+                        Save
+                      </button>
+                    )}
+                  </form>
                   <div className={`${styles.switchRow} ${styles.rowDivided}`}>
                     <span>
                       Four-digit year

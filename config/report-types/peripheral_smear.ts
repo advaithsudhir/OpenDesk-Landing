@@ -85,6 +85,7 @@ export const peripheralSmear: ReportType = {
 
   formattingRules: [
     "Keep every qualifier and finding exactly as dictated: atypical, reactive, immature, blast, left shift, relative/absolute, mild/moderate/severe/marked, many/numerous/few, toxic, and every negation. Never reduce \"reactive or atypical\" to just \"reactive\".",
+    "Never leave a sentence starting with a bare verb (\"Are adequate…\", \"Shows mild leukocytosis\") or a bare \"Cells…\": the section name was said as a heading and its subject was dropped. Restore the subject so the sentence reads naturally — RBCs: \"Red blood cells are…\" or \"Nucleated red blood cells…\"; WBCs: \"White blood cells show…\" / \"The total leukocyte count…\"; Platelets: \"Platelets are…\". This is the one time you add words; keep every finding and qualifier unchanged. Once the subject is restored, apply the lab's standard wording if the sentence then means exactly the same.",
     "\"slash\" between two words becomes \"/\" with no spaces: \"reactive slash atypical\" → \"reactive/atypical\". Keep both words.",
     "Diagnosis (impression) section: drop a lead-in like \"Peripheral smear showing\" / \"Peripheral smear shows\" / \"Impression\". If the impression then names more than one finding (findings joined by \"and\", a comma or a semicolon), write them as a numbered list \"1. … 2. …\", one finding per line, keeping each finding's own qualifiers attached to it — e.g. \"mild leukocytosis and relative lymphocytosis with reactive/atypical lymphocytes\" becomes \"1. Mild leukocytosis.\" and \"2. Relative lymphocytosis with reactive/atypical lymphocytes.\" (the \"with reactive/atypical lymphocytes\" stays part of the second finding, not a third). A single finding is not numbered. Capitalise each finding and end it with a full stop. Never drop, add or merge a finding or a qualifier.",
     "Expand \"RBC\"/\"WBC\" to \"Red blood cells\"/\"White blood cells\" only at the start of a sentence, and only when using the lab's standard wording; otherwise keep what was said.",
@@ -103,10 +104,10 @@ export const peripheralSmear: ReportType = {
 
   numberLabel: "P Smear No.",
   numberFormat: "smear",
+  numberPrefix: "PBF",
   numberHint: "e.g. PBF 361/26",
   reportLayout: "two_column",
   subjectSuffix: " – Peripheral smear",
-  stripPatientLead: true,
   sttKeyterms: smearKeyterms(),
   segmenterReference: smearReference(),
   cleanerReference: smearReference(),
@@ -114,4 +115,15 @@ export const peripheralSmear: ReportType = {
   standardPhrases: STANDARD_PHRASES,
   normalFill: { rbcs: NORMAL.rbcs, wbcs: NORMAL.wbcs, platelets: NORMAL.platelets, diagnosis: NORMAL.diagnosis },
   optionalSections: ["note"],
+
+  // "Impression" is often misheard as "in", gluing the impression onto the end
+  // of the Platelets (or other) sentence. Split it back to Diagnosis only when
+  // the clause clearly reads as an impression ("suggestive of" / "consistent
+  // with"); "adequate in number", "reduced in size" etc. are left alone.
+  impressionReattach: {
+    cues: ["in"],
+    signals: ["suggestive of", "suggestive off", "consistent with", "features of", "picture of"],
+    stopAfter: ["number", "numbers", "count", "counts", "smear", "amount", "view", "nature", "cells", "morphology", "size", "range", "the", "a", "an", "both", "all", "keeping", "line", "lines", "favour", "favor"],
+    section: "diagnosis",
+  },
 };
