@@ -286,6 +286,33 @@ await test("sending a test case logs it as a test and saves nothing for learning
   assert.equal((await db.query("select count(*)::int as n from public.lab_examples")).rows[0].n, before);
 });
 
+console.log("Archiving a case");
+await test("only a doctor or admin archives; an archived case can't be sent; unarchive clears it", async () => {
+  // Staff (platform, not a clinical role) can't archive; another lab's doctor can't either.
+  assert.ok(await refused(id.staffA, "select public.set_case_archived($1, true)", [id.caseA]));
+  assert.ok(await refused(id.docB, "select public.set_case_archived($1, true)", [id.caseA]));
+  // A doctor archives it; archived_by/at are stamped.
+  await as(id.docA, "select public.set_case_archived($1, true)", [id.caseA]);
+  const r = (await db.query("select archived, archived_by, archived_at is not null as stamped from public.cases where id = $1", [id.caseA])).rows[0];
+  assert.deepEqual(r, { archived: true, archived_by: id.docA, stamped: true });
+  // report_blockers now blocks it, so the send path is refused.
+  assert.match((await as(id.docA, "select public.report_blockers($1) as b", [id.caseA]))[0].b, /archived/i);
+  await assert.rejects(as(id.docA, finish("k-archived")), /archived/i);
+  // Unarchive clears the flag and its stamps.
+  await as(id.docA, "select public.set_case_archived($1, false)", [id.caseA]);
+  const r2 = (await db.query("select archived, archived_at, archived_by from public.cases where id = $1", [id.caseA])).rows[0];
+  assert.deepEqual(r2, { archived: false, archived_at: null, archived_by: null });
+});
+await test("archived cases are left out of the lab's weekly accuracy counts", async () => {
+  // caseA is approved; it counts until archived, then drops out.
+  const weeks = async () => (await as(id.docA, "select coalesce(sum(cases),0)::int as n from public.lab_weekly_stats($1, 12)", [id.labA]))[0].n;
+  const withCase = await weeks();
+  await as(id.docA, "select public.set_case_archived($1, true)", [id.caseA]);
+  const without = await weeks();
+  assert.ok(without < withCase, `archived case should drop from accuracy (${without} < ${withCase})`);
+  await as(id.docA, "select public.set_case_archived($1, false)", [id.caseA]);
+});
+
 console.log("Invites, welcome and deactivated members");
 const invitee = "aaaaaaaa-0000-0000-0000-0000000000f1";
 await db.exec(`

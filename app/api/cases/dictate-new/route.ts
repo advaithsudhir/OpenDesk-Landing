@@ -9,6 +9,7 @@ import { NextResponse } from "next/server";
 import { getReportType } from "@/config/report-types";
 import { PAUSED_MESSAGE } from "@/lib/app/context";
 import { signDraft } from "@/lib/pipeline/draft";
+import { stripPatientLead } from "@/lib/pipeline/patientDetails";
 import { runPipeline } from "@/lib/pipeline/pipeline";
 import { publicSection } from "@/lib/pipeline/save";
 import {
@@ -73,6 +74,9 @@ export async function POST(request: Request) {
       lab_id: labId,
       user_id: user.id,
       report_type: reportType.id,
+      // Post-strip transcript only (no patient name), so switching the report
+      // type on the confirm screen can re-sort the same words.
+      transcript: stripPatientLead(stt.transcript.trim()).text,
       biopsy: result.biopsy,
       sections: result.sections,
       unassigned: result.unassigned,

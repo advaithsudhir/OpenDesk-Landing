@@ -64,6 +64,8 @@ type CaseInfo = {
   approved_at?: string | null;
   /** A test case: approving it saves nothing for learning (after migration 20261210). */
   is_test?: boolean;
+  /** Archived: hidden from the list, not counted, not sendable (after migration 20261222). */
+  archived?: boolean;
 };
 
 const STATUS_CLASS: Record<string, string> = {
@@ -559,6 +561,21 @@ export default function CaseView({
     }
   };
 
+  const archiveCase = async (on: boolean) => {
+    if (on && !window.confirm("Archive this case? It will be hidden from the list and can't be sent. You can unarchive it from Show archived.")) return;
+    setBusy("archive");
+    setError(null);
+    try {
+      await sendJson(`/api/cases/${caseInfo.id}/archive`, "POST", { archived: on });
+      setNotice(on ? "Case archived. Find it under Show archived on the Cases list." : "Case unarchived.");
+      router.refresh();
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const isSent = caseInfo.status === "sent";
   const needsCorrection = isSent && caseInfo.edited_after_sending;
   /** The last send failed: its message, shown with a Retry button. */
@@ -845,6 +862,26 @@ export default function CaseView({
                 disabled={busy === "test"}
                 onClick={() => setTestCase(!caseInfo.is_test)}
               />
+            </div>
+          )}
+
+          {canReview && (
+            <div className={styles.switchRow}>
+              <span id="archive-label">
+                {caseInfo.archived ? "Archived" : "Archive case"}
+                <span className={styles.rowSub} style={{ display: "block", whiteSpace: "normal" }}>
+                  Hidden from the list, left out of stats and learning, and can&apos;t be sent.
+                </span>
+              </span>
+              <button
+                type="button"
+                className={styles.textButton}
+                aria-labelledby="archive-label"
+                disabled={busy === "archive"}
+                onClick={() => archiveCase(!caseInfo.archived)}
+              >
+                {caseInfo.archived ? "Unarchive" : "Archive"}
+              </button>
             </div>
           )}
 

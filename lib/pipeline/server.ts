@@ -74,10 +74,10 @@ async function loadLearningRows(
 ): Promise<Record<string, unknown>[]> {
   const query = (cols: string, realOnly: boolean) => {
     let q = supabase.from(table).select(cols).eq("lab_id", labId).eq("report_type", reportType);
-    if (realOnly) q = q.eq("cases.is_test", false);
+    if (realOnly) q = q.eq("cases.is_test", false).eq("cases.archived", false);
     return q.order("created_at", { ascending: false }).limit(limit);
   };
-  let res = await query(`lab_id, ${columns}, cases!inner(is_test)`, true);
+  let res = await query(`lab_id, ${columns}, cases!inner(is_test, archived)`, true);
   if (res.error) res = await query(`lab_id, ${columns}`, false);
   if (res.error) return [];
   return onlyThisLabsRealCases((res.data ?? []) as unknown as LearningRow[], labId);

@@ -18,6 +18,9 @@ export type SignedDraft = {
   user_id: string;
   report_type: string;
   expires_at: number;
+  /** The transcript AFTER patient-detail stripping (never holds a name), so the
+   *  confirm screen can re-run the pipeline for a different report type. */
+  transcript: string;
   biopsy: PipelineResult["biopsy"];
   sections: PipelineResult["sections"];
   unassigned: PipelineResult["unassigned"];

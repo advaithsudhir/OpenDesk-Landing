@@ -106,8 +106,8 @@ export function SmearCasePreview() {
     sec("s5", "note", ""),
   ];
   const queue = [
-    { id: "c-test", biopsy_no: "PBF 361/26", specimen_label: "Peripheral smear", report_type: "peripheral_smear", status: "to_review", created_at: now, filled: 4, total: 4, sent_at: null, is_test: true, toReview: 1 },
-    { id: "c-2", biopsy_no: "B996/26", specimen_label: "Gall bladder", report_type: "histopathology", status: "sent", created_at: now, filled: 5, total: 5, sent_at: now, is_test: false, toReview: 0 },
+    { id: "c-test", biopsy_no: "PBF 361/26", specimen_label: "Peripheral smear", report_type: "peripheral_smear", status: "to_review", created_at: now, filled: 4, total: 4, sent_at: null, is_test: true, archived: false, toReview: 1 },
+    { id: "c-2", biopsy_no: "B996/26", specimen_label: "Gall bladder", report_type: "histopathology", status: "sent", created_at: now, filled: 5, total: 5, sent_at: now, is_test: false, archived: false, toReview: 0 },
   ];
   return (
     <CaseView

@@ -64,6 +64,8 @@ export default function CasesScreen({
   const multiType = reportTypes.length > 1;
   const [query, setQuery] = useState(initialQuery);
   const [typeFilter, setTypeFilter] = useState<string>("all");
+  const [showArchived, setShowArchived] = useState(false);
+  const archivedCount = useMemo(() => cases.filter((c) => c.archived).length, [cases]);
   const [filter, setFilter] = useState<FilterKey>(FILTERS.some((f) => f.key === initialFilter) ? (initialFilter as FilterKey) : "all");
   // Keep the address in step with the filter and search, and remember it for "← Cases".
   useEffect(() => rememberList(listUrlFor(filter, query)), [filter, query]);
@@ -87,6 +89,7 @@ export default function CasesScreen({
     const q = query.trim().toUpperCase().replace(/\s+/g, "");
     const shown = cases.filter(
       (c) =>
+        (showArchived || !c.archived) &&
         (filter === "all" || c.status === filter) &&
         (typeFilter === "all" || c.report_type === typeFilter) &&
         (!q || c.biopsy_no.toUpperCase().replace(/\s+/g, "").includes(q))
@@ -97,7 +100,7 @@ export default function CasesScreen({
       byDay.set(k, [...(byDay.get(k) ?? []), c]);
     }
     return [...byDay.values()];
-  }, [cases, query, filter, typeFilter]);
+  }, [cases, query, filter, typeFilter, showArchived]);
 
   return (
     <main className={styles.page}>
@@ -154,6 +157,18 @@ export default function CasesScreen({
         </div>
       )}
 
+      {archivedCount > 0 && (
+        <button
+          type="button"
+          className={styles.textButton}
+          style={{ alignSelf: "flex-start", margin: "6px 4px 0", fontSize: 14 }}
+          aria-pressed={showArchived}
+          onClick={() => setShowArchived((v) => !v)}
+        >
+          {showArchived ? "Hide archived" : `Show archived (${archivedCount})`}
+        </button>
+      )}
+
       {loadFailed && <p className={styles.error}>The cases couldn&apos;t be loaded. Reload the page to try again.</p>}
 
       {groups.length === 0 ? (
@@ -174,6 +189,7 @@ export default function CasesScreen({
                   {c.biopsy_no}
                   {multiType && <span className={styles.typeBadge}>{shortName(c.report_type)}</span>}
                   {c.is_test && <span className={styles.testBadge}>Test</span>}
+                  {c.archived && <span className={styles.testBadge}>Archived</span>}
                 </div>
                       {c.specimen_label && <div className={styles.rowSub}>{c.specimen_label}</div>}
                       <div className={`${styles.rowStatus} ${status.className}`}>

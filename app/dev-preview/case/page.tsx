@@ -87,6 +87,7 @@ export default function CasePreview() {
     total: 5,
     sent_at: null,
     is_test: true,
+    archived: false,
     toReview: i === 0 ? 1 : 0,
   }));
   return (

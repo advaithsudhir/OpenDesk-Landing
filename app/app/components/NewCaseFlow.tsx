@@ -122,15 +122,23 @@ export default function NewCaseFlow({
     // The recording is dropped here: nothing else holds a reference to it.
   };
 
-  // Switching type on the confirm screen means starting over (the draft was
-  // built for the old type), so it asks first and never loses dictated text silently.
-  const switchTypeFromConfirm = (id: string) => {
-    if (id === chosenType) return;
+  // Switching type on the confirm screen re-runs the pipeline on the same
+  // words for the new type (no re-recording). Patient-detail stripping runs
+  // again inside the pipeline. Asks first, and keeps the current draft on error.
+  const switchTypeFromConfirm = async (id: string) => {
+    if (id === chosenType || !draft) return;
     const name = types.find((t) => t.id === id)?.name ?? "the other type";
-    if (!window.confirm(`Switch to ${name}? This discards this dictation and starts a new recording.`)) return;
-    setChosenType(id);
-    setDraft(null);
-    setStage("recording");
+    if (!window.confirm(`Switch to ${name}? We'll re-sort what you said.`)) return;
+    setStage("processing");
+    try {
+      const next = await sendJson<Draft>("/api/cases/redraft", "POST", { draft_token: draft.draft_token, report_type: id });
+      setDraft(next);
+      setChosenType(id);
+      setStage("confirm");
+    } catch (err) {
+      window.alert(err instanceof ApiError ? err.message : "Couldn't re-sort for the new type. Keeping the current one.");
+      setStage("confirm");
+    }
   };
 
   if (stage === "processing") return <ProcessingSheet title="New case" />;

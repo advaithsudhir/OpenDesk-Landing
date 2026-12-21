@@ -14,6 +14,8 @@ export type CaseRow = {
   sent_at: string | null;
   /** A test case (never used for learning). */
   is_test: boolean;
+  /** Archived: hidden from the list, not counted, not sendable. */
+  archived: boolean;
   /** Pending suggestions across the case's sections (0 = nothing to review). */
   toReview: number;
 };
@@ -46,6 +48,7 @@ export async function loadCaseRows(
       total: sections.length || 5,
       sent_at: sends.at(-1) ?? null,
       is_test: !!c.is_test,
+      archived: !!c.archived,
       toReview: sections.reduce((n, s) => n + (Array.isArray(s.suggestions) ? s.suggestions.length : 0), 0),
     };
   });

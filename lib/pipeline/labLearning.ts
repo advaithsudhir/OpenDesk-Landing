@@ -259,14 +259,15 @@ export function invertedFindingSuggestions(
   ];
 }
 
-/** A lab_examples / lab_edits row, with its case's test flag when the database has one. */
-export type LearningRow = { lab_id?: string; cases?: { is_test?: boolean } | { is_test?: boolean }[] | null; [k: string]: unknown };
+/** A lab_examples / lab_edits row, with its case's test / archived flags when the database has them. */
+type LearningCase = { is_test?: boolean; archived?: boolean };
+export type LearningRow = { lab_id?: string; cases?: LearningCase | LearningCase[] | null; [k: string]: unknown };
 
-/** Keeps only this lab's rows from real (not test) cases. */
+/** Keeps only this lab's rows from real cases (not test, not archived). */
 export function onlyThisLabsRealCases(rows: LearningRow[], labId: string): LearningRow[] {
   return rows.filter((r) => {
     if (r.lab_id !== labId) return false;
     const c = Array.isArray(r.cases) ? r.cases[0] : r.cases;
-    return !c?.is_test;
+    return !c?.is_test && !c?.archived;
   });
 }
