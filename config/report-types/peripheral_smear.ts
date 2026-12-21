@@ -126,4 +126,25 @@ export const peripheralSmear: ReportType = {
     stopAfter: ["number", "numbers", "count", "counts", "smear", "amount", "view", "nature", "cells", "morphology", "size", "range", "the", "a", "an", "both", "all", "keeping", "line", "lines", "favour", "favor"],
     section: "diagnosis",
   },
+
+  // A bare diagnosis noun trailing RBCs / WBCs / Platelets after other content
+  // ("… are adequate. Iron deficiency anaemia.") is offered as a one-tap move to
+  // Diagnosis — never moved on its own.
+  moveToDiagnosis: {
+    nouns: [
+      "anaemia", "anemia", "malaria", "leukocytosis", "leucocytosis", "leukopenia", "leucopenia",
+      "thrombocytopenia", "thrombocytosis", "leukaemia", "leukemia", "lymphoma", "myeloma",
+      "pancytopenia", "neutropenia", "neutrophilia", "eosinophilia", "lymphocytosis", "monocytosis",
+      "deficiency",
+    ],
+    section: "diagnosis",
+  },
+
+  // Lead-ins the doctor dictates but we don't print at the start of the
+  // impression; the Checker must not flag them as dropped words.
+  impressionLeadIns: [
+    "peripheral smear showing", "peripheral smear shows", "peripheral smear revealing", "peripheral smear reveals",
+    "peripheral blood smear showing", "peripheral blood smear shows",
+    "smear showing", "smear shows", "impression", "final impression",
+  ],
 };

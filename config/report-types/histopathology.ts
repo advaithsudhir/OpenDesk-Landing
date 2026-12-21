@@ -1,4 +1,4 @@
-import { detectSpecimen, MISHEARINGS, packKeyterms, referenceVocabulary } from "../knowledge/histopathology";
+import { COMPOUND_TERMS, detectSpecimen, MISHEARINGS, packKeyterms, referenceVocabulary } from "../knowledge/histopathology";
 import type { ReportType } from "./types";
 
 const ref = referenceVocabulary();
@@ -146,4 +146,8 @@ export const histopathology: ReportType = {
     section: "microscopy",
     unlessUnder: "diagnosis",
   },
+
+  // Compound terms the pack deliberately joins (ulceroproliferative, …): the
+  // Checker must not flag the merge as a changed word.
+  checkerCompoundTerms: COMPOUND_TERMS,
 };

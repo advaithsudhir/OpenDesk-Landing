@@ -156,6 +156,67 @@ export function normaliseTnmStaging(text: string): string {
   });
 }
 
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * A trailing sentence in a section that names a diagnosis (one of `nouns`) and
+ * follows other content — e.g. "Red blood cells are microcytic. Iron deficiency
+ * anaemia." Returns the trailing clause's span so the pipeline can OFFER a move
+ * to Diagnosis. It never decides to move anything: a bare diagnosis word is only
+ * ever a suggestion the doctor taps. Returns null when there is no preceding
+ * content, the last sentence names no diagnosis, or it is too long to be a bare
+ * impression (so a descriptive "...normocytic normochromic anaemia" is left be).
+ */
+export function trailingDiagnosisClause(
+  text: string,
+  nouns: string[],
+): { start: number; end: number; text: string } | null {
+  if (!text.trim() || !nouns.length) return null;
+  const nounRe = new RegExp(`\\b(?:${nouns.map(escapeRegExp).join("|")})\\b`, "i");
+  const parts: { start: number; end: number }[] = [];
+  const re = /[^.;\n]+[.;]?/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    if (text.slice(m.index, m.index + m[0].length).trim()) {
+      parts.push({ start: m.index, end: m.index + m[0].length });
+    }
+  }
+  if (parts.length < 2) return null; // needs other content before it
+  const lastP = parts[parts.length - 1];
+  const raw = text.slice(lastP.start, lastP.end);
+  const clause = raw.trim();
+  if (!nounRe.test(clause)) return null;
+  const words = clause.replace(/[.;]+$/, "").split(/\s+/).filter(Boolean);
+  if (words.length > 12) return null; // a long sentence is description, not a bare impression
+  const lead = raw.length - raw.trimStart().length;
+  const tail = raw.length - raw.trimEnd().length;
+  return { start: lastP.start + lead, end: lastP.end - tail, text: clause };
+}
+
+/**
+ * True when a Checker OMITTED flag is only a standard impression lead-in
+ * ("peripheral smear showing", "impression:") that is deliberately not written.
+ * The whole omitted text must equal a lead-in: a lead-in glued to real content
+ * ("peripheral smear showing anaemia") is NOT suppressed, so a real omission is
+ * always kept.
+ */
+export function isImpressionLeadInOmission(leadIns: string[], transcriptText: string | undefined): boolean {
+  const omitted = (transcriptText ?? "").toLowerCase().replace(/[\s:.,]+$/, "").trim();
+  if (!omitted) return false;
+  return leadIns.some((p) => omitted === p.toLowerCase().replace(/[\s:.,]+$/, "").trim());
+}
+
+/**
+ * True when a Checker TERM flag's cleaned result is a compound term the pack
+ * deliberately joins ("ulceroproliferative"). Those merges are intended, so the
+ * flag is dropped; any other term change is kept.
+ */
+export function isCompoundTermFlag(terms: string[], cleanedText: string | undefined): boolean {
+  const cleaned = (cleanedText ?? "").toLowerCase();
+  if (!cleaned) return false;
+  return terms.some((c) => new RegExp(`\\b${escapeRegExp(c.toLowerCase())}\\b`).test(cleaned));
+}
+
 /**
  * All numbers in a text, normalised (2.0 -> 2, 02 -> 2), sorted.
  * Numbers are compared by value on purpose: "2" written as "2.0" to match

@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { histopathology, peripheralSmear, REPORT_TYPES, sectionKeys, sttContextFor } from "../config/report-types/index.ts";
-import { checkTemplateUse, fillTemplate, isFillerOnly, normaliseDimensions, normaliseTnmStaging, runReportChecks, findNonLatin } from "../reportChecks.ts";
+import { checkTemplateUse, fillTemplate, isFillerOnly, normaliseDimensions, normaliseTnmStaging, runReportChecks, findNonLatin, trailingDiagnosisClause, isImpressionLeadInOmission, isCompoundTermFlag } from "../reportChecks.ts";
 import { MISSING_REASON, resolveAssignments } from "../lib/pipeline/assign.ts";
 import { findBiopsyNumber, formatSmearNumber, isBiopsyLeadOnly, removeWordSequence, spokenToId } from "../lib/pipeline/biopsy.ts";
 import { stripPatientLead } from "../lib/pipeline/patientDetails.ts";
@@ -1765,6 +1765,54 @@ test("'Multiple grey-white linear cores … 1.2 cm … embedded' reads as gross,
   const t = "Multiple grey-white linear cores, largest measured 1.2 cm, all embedded.";
   assert.equal(fitsSection("macroscopy", t), true);
   assert.equal(fitsSection("microscopy", t), false);
+});
+
+console.log("smear: a trailing bare diagnosis noun is offered for Diagnosis (never moved)");
+test("trailing 'Iron deficiency anaemia.' after other content returns the clause", () => {
+  const dx = trailingDiagnosisClause(
+    "Red blood cells are microcytic and hypochromic. Iron deficiency anaemia.",
+    peripheralSmear.moveToDiagnosis.nouns,
+  );
+  assert.ok(dx, "a clause is found");
+  assert.equal(dx.text, "Iron deficiency anaemia.");
+});
+test("a single descriptive sentence naming anaemia is left alone (no preceding content)", () => {
+  assert.equal(
+    trailingDiagnosisClause("Red blood cells show normocytic normochromic anaemia.", peripheralSmear.moveToDiagnosis.nouns),
+    null,
+  );
+});
+test("a long trailing sentence is description, not a bare impression", () => {
+  const long = "Platelets are adequate on smear. The marrow shows adequate megakaryocytes with no evidence of a myeloproliferative anaemia process currently.";
+  assert.equal(trailingDiagnosisClause(long, peripheralSmear.moveToDiagnosis.nouns), null);
+});
+test("a trailing sentence with no diagnosis noun is not offered", () => {
+  assert.equal(
+    trailingDiagnosisClause("White cells are adequate. Platelets are adequate on smear.", peripheralSmear.moveToDiagnosis.nouns),
+    null,
+  );
+});
+test("the smear report type carries the move-to-diagnosis list and lead-ins", () => {
+  assert.equal(peripheralSmear.moveToDiagnosis.section, "diagnosis");
+  assert.ok(peripheralSmear.moveToDiagnosis.nouns.includes("anaemia"));
+  assert.ok((peripheralSmear.impressionLeadIns ?? []).some((p) => /peripheral smear showing/i.test(p)));
+});
+
+console.log("Checker suppressions: standard impression lead-in, and pack compound terms");
+test("a lead-in reported as OMITTED is suppressed; real words are kept", () => {
+  const leadIns = peripheralSmear.impressionLeadIns;
+  assert.equal(isImpressionLeadInOmission(leadIns, "peripheral smear showing"), true);
+  assert.equal(isImpressionLeadInOmission(leadIns, "impression:"), true);
+  assert.equal(isImpressionLeadInOmission(leadIns, "Impression"), true);
+  // A lead-in glued to real content is NOT suppressed (a real omission).
+  assert.equal(isImpressionLeadInOmission(leadIns, "peripheral smear showing anaemia"), false);
+  assert.equal(isImpressionLeadInOmission(leadIns, "severe anaemia"), false);
+});
+test("a pack compound term reported as a TERM change is suppressed; others kept", () => {
+  assert.equal(isCompoundTermFlag(histopathology.checkerCompoundTerms, "ulceroproliferative"), true);
+  assert.equal(isCompoundTermFlag(histopathology.checkerCompoundTerms, "an ulceroproliferative growth"), true);
+  assert.equal(isCompoundTermFlag(histopathology.checkerCompoundTerms, "ulcerative"), false);
+  assert.equal(isCompoundTermFlag(histopathology.checkerCompoundTerms, "carcinoma"), false);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

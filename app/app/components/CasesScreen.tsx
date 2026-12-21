@@ -202,6 +202,7 @@ export default function CasesScreen({
           labId={labId}
           biopsyPattern={biopsyPattern}
           reportTypes={reportTypes.map((t) => ({ id: t.id, name: t.name }))}
+          defaultType={cases[0]?.report_type ?? reportTypes[0]?.id ?? null}
           sectionLabels={sectionLabels}
           holdKeyName={holding ? keyLabel(holdKey) : null}
           stopSignal={holding ? stopSignal : undefined}

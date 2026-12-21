@@ -118,6 +118,25 @@ export type ReportType = {
    * off into `section` (the cue word is dropped as the misheard heading).
    */
   impressionReattach?: { cues: string[]; signals: string[]; stopAfter: string[]; section: string };
+
+  /**
+   * Bare diagnosis nouns (anaemia, malaria, leukocytosis…). When one ends a
+   * non-`section` section after other content, the pipeline OFFERS a one-tap
+   * "Move to Diagnosis?" placement suggestion — it never moves text itself.
+   */
+  moveToDiagnosis?: { nouns: string[]; section: string };
+  /**
+   * Standard impression lead-ins ("peripheral smear showing", "impression:").
+   * A Checker OMITTED flag that is only one of these is dropped (the lead-in is
+   * deliberately not written); every other omission is kept.
+   */
+  impressionLeadIns?: string[];
+  /**
+   * Compound terms the knowledge pack deliberately joins ("ulceroproliferative").
+   * A Checker TERM flag whose cleaned word is one of these is dropped; every
+   * other term change is kept.
+   */
+  checkerCompoundTerms?: string[];
 };
 
 export const sectionKeys = (rt: ReportType) => [...rt.sections].sort((a, b) => a.order - b.order).map((s) => s.key);

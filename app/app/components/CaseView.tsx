@@ -336,18 +336,38 @@ export default function CaseView({
     }
   };
 
-  // One-tap "Normal smear": fill every section with the standard normal wording.
+  // One-tap "Fill normal smear": fill every section with the standard normal
+  // wording. Never overwrites dictated text without asking, and can be undone.
+  const NORMAL_FILLED_NOTICE = "Normal wording filled.";
+  const [normalUndo, setNormalUndo] = useState<{ id: string; text: string }[] | null>(null);
   const fillNormalSmear = async () => {
     if (!rt.normalFill) return;
     const targets = Object.entries(rt.normalFill)
       .map(([k, text]) => ({ s: byKey.get(k as SectionKey), text }))
       .filter((x): x is { s: CaseSection; text: string } => !!x.s);
-    if (targets.some(({ s }) => (s.text ?? "").trim()) && !window.confirm("Replace the current text with the normal-smear wording?")) return;
+    if (targets.some(({ s }) => (s.text ?? "").trim()) && !window.confirm("Replace what's already there with the normal report?")) return;
     setBusy("normal");
     setError(null);
     try {
+      const undo = targets.map(({ s }) => ({ id: s.id, text: s.text ?? "" }));
       for (const { s, text } of targets) await sendJson(`/api/sections/${s.id}`, "PATCH", { text });
-      setNotice("Normal smear filled. Dictate any changes to a section.");
+      setNormalUndo(undo);
+      setNotice(NORMAL_FILLED_NOTICE);
+      router.refresh();
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const undoNormalSmear = async () => {
+    if (!normalUndo) return;
+    setBusy("normal");
+    setError(null);
+    try {
+      for (const { id, text } of normalUndo) await sendJson(`/api/sections/${id}`, "PATCH", { text });
+      setNormalUndo(null);
+      setNotice("Normal wording undone.");
       router.refresh();
     } catch (err) {
       fail(err);
@@ -852,7 +872,16 @@ export default function CaseView({
           </p>
 
           <div aria-live="polite">
-            {notice && <p className={styles.notice}>{notice}</p>}
+            {notice && (
+              <p className={styles.notice} style={normalUndo && notice === NORMAL_FILLED_NOTICE ? { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 } : undefined}>
+                <span>{notice}</span>
+                {normalUndo && notice === NORMAL_FILLED_NOTICE && (
+                  <button type="button" className={styles.textButton} disabled={busy === "normal"} onClick={undoNormalSmear}>
+                    Undo
+                  </button>
+                )}
+              </p>
+            )}
             {error && (
               <p className={styles.error} role="alert">
                 {error}
@@ -920,7 +949,7 @@ export default function CaseView({
             {rt.normalFill && !isSent && (
               <div style={{ display: "flex", flexWrap: "wrap", gap: 8, margin: "0 0 12px" }}>
                 <button type="button" className={`${styles.button} ${styles.buttonSmall}`} disabled={busy === "normal"} onClick={fillNormalSmear}>
-                  Normal smear
+                  Fill normal smear
                 </button>
                 {noteSection && (
                   <button
@@ -932,6 +961,9 @@ export default function CaseView({
                     {noteOn ? "Remove note" : "Add note: Clinical correlation is advised."}
                   </button>
                 )}
+                <p className={styles.hint} style={{ flexBasis: "100%", margin: "2px 4px 0" }}>
+                  Fill normal smear fills {rt.sections.filter((x) => rt.normalFill?.[x.key]).map((x) => label(x.key)).join(", ")} with your lab&apos;s normal wording.
+                </p>
               </div>
             )}
 

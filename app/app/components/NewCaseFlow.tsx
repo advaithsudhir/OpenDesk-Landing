@@ -14,7 +14,7 @@ import ProcessingSheet from "./ProcessingSheet";
 import RecordingSheet from "./RecordingSheet";
 import Sheet from "./Sheet";
 
-type Draft = {
+export type Draft = {
   draft_id: string;
   draft_token: string;
   report_type?: string;
@@ -33,10 +33,54 @@ type Draft = {
 
 export type PickerType = { id: string; name: string };
 
+function TypeIcon({ id }: { id: string }) {
+  const p = { width: 16, height: 16, viewBox: "0 0 24 24", "aria-hidden": true, fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, style: { flex: "none" } };
+  if (id === "peripheral_smear") {
+    // Blood drop.
+    return (
+      <svg {...p}>
+        <path d="M12 3c3.5 4.2 5.5 7 5.5 9.8A5.5 5.5 0 0 1 6.5 12.8C6.5 10 8.5 7.2 12 3Z" />
+      </svg>
+    );
+  }
+  if (id === "histopathology") {
+    // Tissue cassette.
+    return (
+      <svg {...p}>
+        <rect x="3.5" y="6.5" width="17" height="11" rx="1.5" />
+        <path d="M3.5 10.5h17M8 10.5v7M12 10.5v7M16 10.5v7" />
+      </svg>
+    );
+  }
+  return null;
+}
+
+export function TypeSwitch({ types, value, onChange }: { types: PickerType[]; value: string; onChange: (id: string) => void }) {
+  if (types.length < 2) return null;
+  return (
+    <div className={styles.segmented} role="group" aria-label="Report type">
+      {types.map((t) => (
+        <button
+          key={t.id}
+          type="button"
+          className={`${styles.segment} ${value === t.id ? styles.segmentActive : ""}`}
+          aria-pressed={value === t.id}
+          onClick={() => onChange(t.id)}
+          style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6 }}
+        >
+          <TypeIcon id={t.id} />
+          {t.name}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export default function NewCaseFlow({
   labId,
   biopsyPattern,
   reportTypes,
+  defaultType,
   sectionLabels,
   onClose,
   holdKeyName,
@@ -45,8 +89,10 @@ export default function NewCaseFlow({
 }: {
   labId: string;
   biopsyPattern: string | null;
-  /** The lab's visible report types, most-used first. One type → the picker is skipped. */
+  /** The lab's visible report types, most-used first. One type → no switch is shown. */
   reportTypes?: PickerType[];
+  /** The lab's last-used report type; the switch opens on it. */
+  defaultType?: string | null;
   /** Per-lab label overrides, keyed "<report_type>.<section_key>". */
   sectionLabels?: Record<string, string>;
   onClose: () => void;
@@ -56,8 +102,10 @@ export default function NewCaseFlow({
   onTooShort?: () => void;
 }) {
   const types = reportTypes && reportTypes.length ? reportTypes : [{ id: "histopathology", name: "Histopathology" }];
-  const [stage, setStage] = useState<"picker" | "recording" | "processing" | "confirm">(types.length > 1 ? "picker" : "recording");
-  const [chosenType, setChosenType] = useState<string>(types[0].id);
+  const [stage, setStage] = useState<"recording" | "processing" | "confirm">("recording");
+  const [chosenType, setChosenType] = useState<string>(
+    defaultType && types.some((t) => t.id === defaultType) ? defaultType : types[0].id
+  );
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -74,37 +122,37 @@ export default function NewCaseFlow({
     // The recording is dropped here: nothing else holds a reference to it.
   };
 
-  if (stage === "picker") {
-    return (
-      <Sheet title="New case" onEscape={onClose} left={<button type="button" className={styles.textButton} onClick={onClose}>Cancel</button>}>
-        <p className={styles.groupLabel} style={{ marginTop: 8 }}>What sample is this?</p>
-        <div className={styles.group} style={{ display: "grid", gap: 10, padding: 4 }}>
-          {types.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              className={`${styles.button} ${styles.buttonBlock}`}
-              style={{ padding: "18px 16px", fontSize: 18 }}
-              onClick={() => {
-                setChosenType(t.id);
-                setStage("recording");
-              }}
-            >
-              {t.name}
-            </button>
-          ))}
-        </div>
-      </Sheet>
-    );
-  }
+  // Switching type on the confirm screen means starting over (the draft was
+  // built for the old type), so it asks first and never loses dictated text silently.
+  const switchTypeFromConfirm = (id: string) => {
+    if (id === chosenType) return;
+    const name = types.find((t) => t.id === id)?.name ?? "the other type";
+    if (!window.confirm(`Switch to ${name}? This discards this dictation and starts a new recording.`)) return;
+    setChosenType(id);
+    setDraft(null);
+    setStage("recording");
+  };
+
   if (stage === "processing") return <ProcessingSheet title="New case" />;
   if (stage === "confirm" && draft) {
-    return <ConfirmSheet draft={draft} labId={labId} biopsyPattern={biopsyPattern} sectionLabels={sectionLabels} onClose={onClose} />;
+    return (
+      <ConfirmSheet
+        draft={draft}
+        labId={labId}
+        biopsyPattern={biopsyPattern}
+        sectionLabels={sectionLabels}
+        types={types}
+        currentType={chosenType}
+        onSwitchType={switchTypeFromConfirm}
+        onClose={onClose}
+      />
+    );
   }
   return (
     <>
       <RecordingSheet
         title="New case"
+        topSlot={<TypeSwitch types={types} value={chosenType} onChange={setChosenType} />}
         onCancel={onClose}
         onDone={(audio) => process(audio)}
         holdKeyName={holdKeyName}
@@ -130,17 +178,25 @@ export default function NewCaseFlow({
   );
 }
 
-function ConfirmSheet({
+type ConfirmSuggestion = Draft["sections"][number]["suggestions"][number];
+
+export function ConfirmSheet({
   draft,
   labId,
   biopsyPattern,
   sectionLabels,
+  types,
+  currentType,
+  onSwitchType,
   onClose,
 }: {
   draft: Draft;
   labId: string;
   biopsyPattern: string | null;
   sectionLabels?: Record<string, string>;
+  types: PickerType[];
+  currentType: string;
+  onSwitchType: (id: string) => void;
   onClose: () => void;
 }) {
   const router = useRouter();
@@ -152,8 +208,55 @@ function ConfirmSheet({
   const [texts, setTexts] = useState<Record<string, string>>(
     Object.fromEntries(draft.sections.map((s) => [s.section_key, s.text]))
   );
-  // One-tap Normal smear: fill every section with the standard normal wording.
-  const fillNormal = () => rt.normalFill && setTexts((t) => ({ ...t, ...rt.normalFill }));
+  // Suggestions the doctor applied here (via a chip); hidden once applied, and
+  // dropped on save because their words are gone (toSectionPayload rebases).
+  const [appliedSuggestions, setAppliedSuggestions] = useState<Set<string>>(new Set());
+  // "Fill normal smear" can be undone until the doctor changes anything else.
+  const [normalUndo, setNormalUndo] = useState<Record<string, string> | null>(null);
+
+  // One-tap fill: every section gets the lab's standard normal wording. If any
+  // section already has text, ask first — never overwrite dictation silently.
+  const fillNormal = () => {
+    if (!rt.normalFill) return;
+    const fill = rt.normalFill;
+    const hasText = Object.keys(fill).some((k) => (texts[k] ?? "").trim());
+    if (hasText && !window.confirm("Replace what's already there with the normal report?")) return;
+    setNormalUndo(Object.fromEntries(Object.keys(fill).map((k) => [k, texts[k] ?? ""])));
+    setTexts((t) => ({ ...t, ...fill }));
+  };
+  const undoNormal = () => {
+    if (!normalUndo) return;
+    setTexts((t) => ({ ...t, ...normalUndo }));
+    setNormalUndo(null);
+  };
+
+  // Tap a suggestion chip to apply it now. Placement moves the clause to its
+  // section; a word suggestion replaces the heard words with the suggested ones.
+  const applySuggestion = (sourceKey: string, g: ConfirmSuggestion) => {
+    setNormalUndo(null);
+    setTexts((prev) => {
+      const next = { ...prev };
+      const src = next[sourceKey] ?? "";
+      const at = src.indexOf(g.current_text);
+      if (at < 0) return prev;
+      if (g.kind === "placement" && g.target_section) {
+        const without = (src.slice(0, at) + src.slice(at + g.current_text.length))
+          .replace(/\s{2,}/g, " ")
+          .replace(/\s+([.;,])/g, "$1")
+          .trim();
+        next[sourceKey] = without;
+        const dst = (next[g.target_section] ?? "").trim();
+        const clause = g.current_text.trim();
+        next[g.target_section] = dst ? `${dst} ${clause}` : clause;
+      } else if (g.suggested_text) {
+        next[sourceKey] = src.slice(0, at) + g.suggested_text + src.slice(at + g.current_text.length);
+      } else {
+        return prev;
+      }
+      return next;
+    });
+    setAppliedSuggestions((s) => new Set(s).add(g.id));
+  };
   // A suggested number (found by searching the transcript) must be
   // confirmed, or corrected, before saving.
   const [biopsyConfirmed, setBiopsyConfirmed] = useState(!draft.biopsy.suggested);
@@ -236,6 +339,7 @@ function ConfirmSheet({
         </button>
       }
     >
+      <TypeSwitch types={types} value={currentType} onChange={onSwitchType} />
       {draft.patient_removed && (
         <p className={`${styles.notice} ${styles.noticeAmber}`} style={{ marginTop: 4 }}>
           Patient details removed (they come from HODO).
@@ -322,9 +426,22 @@ function ConfirmSheet({
       )}
 
       {rt.normalFill && (
-        <button type="button" className={`${styles.button} ${styles.buttonSmall}`} style={{ marginTop: 8 }} onClick={fillNormal}>
-          Normal smear
-        </button>
+        <div style={{ marginTop: 12 }}>
+          <button type="button" className={`${styles.button} ${styles.buttonSmall}`} onClick={fillNormal}>
+            Fill normal smear
+          </button>
+          <p className={styles.hint} style={{ margin: "6px 4px 0" }}>
+            Fills {rt.sections.filter((x) => rt.normalFill?.[x.key]).map((x) => labelFor(x.key)).join(", ")} with your lab&apos;s normal wording.
+          </p>
+          {normalUndo && (
+            <div className={styles.notice} style={{ marginTop: 8, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+              <span>Normal wording filled.</span>
+              <button type="button" className={styles.textButton} onClick={undoNormal}>
+                Undo
+              </button>
+            </div>
+          )}
+        </div>
       )}
 
       {draft.sections.map((s) => {
@@ -350,23 +467,41 @@ function ConfirmSheet({
               className={styles.textarea}
               style={isBold(rt, key) ? { fontWeight: 700 } : undefined}
               value={texts[key] ?? ""}
-              onChange={(e) => setTexts((t) => ({ ...t, [key]: e.target.value }))}
+              onChange={(e) => {
+                setNormalUndo(null);
+                setTexts((t) => ({ ...t, [key]: e.target.value }));
+              }}
               rows={Math.max(3, Math.ceil((texts[key] ?? "").length / 38))}
             />
-            {s.suggestions.length > 0 && (
-              <p className={styles.hint} style={{ margin: "6px 4px 0" }}>
-                To check after saving:{" "}
-                {s.suggestions
-                  .map((g) =>
-                    g.kind === "placement"
-                      ? `“${g.current_text}” could belong in ${sectionLabel(rt, g.target_section ?? "").toLowerCase()}`
-                      : g.kind === "template_blank"
-                        ? `${g.current_text} to fill in`
-                        : `“${g.current_text}” → “${g.suggested_text}”?`
-                  )
-                  .join("; ")}
-              </p>
-            )}
+            {(() => {
+              const chips = s.suggestions.filter((g) => !appliedSuggestions.has(g.id) && (texts[key] ?? "").includes(g.current_text));
+              if (!chips.length) return null;
+              return (
+                <div className={styles.chips}>
+                  {chips.map((g) => {
+                    const canApply = g.kind !== "template_blank" && (g.kind !== "placement" || !!g.target_section);
+                    const chipLabel =
+                      g.kind === "placement"
+                        ? `Move to ${sectionLabel(rt, g.target_section ?? "").toLowerCase()}?`
+                        : g.kind === "template_blank"
+                          ? `${g.current_text} to fill in`
+                          : `${g.current_text} → ${g.suggested_text}?`;
+                    return (
+                      <button
+                        key={g.id}
+                        type="button"
+                        className={styles.chip}
+                        title={g.reason}
+                        disabled={!canApply}
+                        onClick={() => canApply && applySuggestion(key, g)}
+                      >
+                        {chipLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })()}
           </div>
         );
       })}

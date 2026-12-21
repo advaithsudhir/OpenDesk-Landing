@@ -4,7 +4,7 @@
 // it's handed to the caller as a Blob when the doctor taps Stop, uploaded,
 // and then dropped. Nothing is written to disk or browser storage.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import styles from "../ui.module.css";
 import Sheet from "./Sheet";
 import { createMeter, NoSoundWatch, unlockAudio, type Meter } from "@/lib/app/micLevel";
@@ -41,6 +41,7 @@ function micErrorMessage(err: unknown): string {
 export default function RecordingSheet({
   title,
   biopsyNo,
+  topSlot,
   showModeSwitch,
   defaultMode,
   onCancel,
@@ -51,6 +52,8 @@ export default function RecordingSheet({
 }: {
   title: string;
   biopsyNo?: string | null;
+  /** Rendered just under the header (e.g. the report-type switch on a new case). */
+  topSlot?: ReactNode;
   /** Show Replace / Add to end (when the target already has text). */
   showModeSwitch?: boolean;
   defaultMode?: Mode;
@@ -272,6 +275,8 @@ export default function RecordingSheet({
         </button>
       }
     >
+      {topSlot}
+
       {showModeSwitch && (
         <div className={styles.segmented} role="group" aria-label="What to do with the existing text">
           {(

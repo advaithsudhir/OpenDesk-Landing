@@ -8,7 +8,7 @@
 // API routes do) and never logs any text.
 
 import { sectionKeys, sectionLabel, type ReportType } from "../../config/report-types";
-import { checkTemplateUse, fillTemplate, isFillerOnly, normaliseTnmStaging, runReportChecks, templateBlanks } from "../../reportChecks";
+import { checkTemplateUse, fillTemplate, isCompoundTermFlag, isFillerOnly, isImpressionLeadInOmission, normaliseTnmStaging, runReportChecks, templateBlanks, trailingDiagnosisClause } from "../../reportChecks";
 import { BIOPSY, NOT_PLACED, resolveAssignments, type Assignment } from "./assign";
 import { findBiopsyNumber, formatSmearNumber, isBiopsyLeadOnly, matchesPattern, removeWordSequence } from "./biopsy";
 import { callClaude } from "./claude";
@@ -628,6 +628,26 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
         confidence: "medium",
       });
     }
+    // A bare diagnosis noun trailing a non-diagnosis section after other content
+    // ("… are adequate. Iron deficiency anaemia."): OFFER a move to Diagnosis.
+    // Never moved automatically — the doctor taps it.
+    if (rt.moveToDiagnosis && key !== rt.moveToDiagnosis.section && keys.includes(rt.moveToDiagnosis.section)) {
+      const dx = trailingDiagnosisClause(text, rt.moveToDiagnosis.nouns);
+      if (dx && !suggestions.some((o) => dx.start < o.end && dx.end > o.start)) {
+        suggestions.push({
+          id: newSuggestionId(),
+          section_key: key,
+          start: dx.start,
+          end: dx.end,
+          current_text: text.slice(dx.start, dx.end),
+          suggested_text: text.slice(dx.start, dx.end),
+          kind: "placement",
+          reason: `Reads like a diagnosis — move to ${sectionLabel(rt, rt.moveToDiagnosis.section).toLowerCase()}?`,
+          confidence: "medium",
+          target_section: rt.moveToDiagnosis.section,
+        });
+      }
+    }
     for (const m of text.slice(base.length).matchAll(/\[([^\[\]]+)\]/g)) {
       const start = base.length + m.index!;
       suggestions.push({
@@ -692,9 +712,17 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
       checkerDebug = data;
       for (const s of data.sections) {
         if (checked.has(s.section_key)) continue;
+        // Drop two intended-by-design flags: a standard impression lead-in
+        // reported as OMITTED, and a pack compound term reported as a TERM
+        // change. Every other flag is kept.
+        const kept = s.issues.filter(
+          (i) =>
+            !(i.type === "OMITTED" && (rt.impressionLeadIns?.length ?? 0) > 0 && isImpressionLeadInOmission(rt.impressionLeadIns!, i.transcript_text)) &&
+            !(i.type === "TERM" && (rt.checkerCompoundTerms?.length ?? 0) > 0 && isCompoundTermFlag(rt.checkerCompoundTerms!, i.cleaned_text)),
+        );
         checked.set(s.section_key, {
-          ok: s.ok && s.issues.length === 0,
-          issues: s.issues.map((i) => ({
+          ok: s.ok && kept.length === 0,
+          issues: kept.map((i) => ({
             source: "checker" as const,
             type: i.type,
             message: i.explanation,
