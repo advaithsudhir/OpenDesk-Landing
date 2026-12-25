@@ -33,10 +33,20 @@ export type Draft = {
 
 export type PickerType = { id: string; name: string };
 
-function TypeIcon({ id }: { id: string }) {
-  const p = { width: 16, height: 16, viewBox: "0 0 24 24", "aria-hidden": true, fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, style: { flex: "none" } };
+const NAVY = "#13294B";
+const BLUE = "#1F4E8C";
+
+/** Short subtitle shown on a picker card. */
+const TYPE_SUBTITLE: Record<string, string> = {
+  histopathology: "Biopsy / tissue",
+  peripheral_smear: "PBF / blood smear",
+};
+
+function TypeIcon({ id, size = 16 }: { id: string; size?: number }) {
+  const sw = size >= 32 ? 1.6 : 1.8;
+  const p = { width: size, height: size, viewBox: "0 0 24 24", "aria-hidden": true, fill: "none", stroke: "currentColor", strokeWidth: sw, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, style: { flex: "none" } };
   if (id === "peripheral_smear") {
-    // Blood drop.
+    // Blood drop (outline).
     return (
       <svg {...p}>
         <path d="M12 3c3.5 4.2 5.5 7 5.5 9.8A5.5 5.5 0 0 1 6.5 12.8C6.5 10 8.5 7.2 12 3Z" />
@@ -44,7 +54,7 @@ function TypeIcon({ id }: { id: string }) {
     );
   }
   if (id === "histopathology") {
-    // Tissue cassette.
+    // Tissue cassette (outline).
     return (
       <svg {...p}>
         <rect x="3.5" y="6.5" width="17" height="11" rx="1.5" />
@@ -53,6 +63,19 @@ function TypeIcon({ id }: { id: string }) {
     );
   }
   return null;
+}
+
+/** The report type on the recording screen: a fixed label, never a control. */
+function TypeLabel({ type }: { type: PickerType }) {
+  return (
+    <div
+      style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, margin: "8px 0 4px", color: NAVY, fontWeight: 600, fontSize: 15 }}
+      aria-label={`Reporting a ${type.name}`}
+    >
+      <TypeIcon id={type.id} size={18} />
+      {type.name}
+    </div>
+  );
 }
 
 export function TypeSwitch({ types, value, onChange }: { types: PickerType[]; value: string; onChange: (id: string) => void }) {
@@ -73,6 +96,53 @@ export function TypeSwitch({ types, value, onChange }: { types: PickerType[]; va
         </button>
       ))}
     </div>
+  );
+}
+
+/** "What are you reporting?": one large card per type. A tap starts recording
+ *  for that type — there is no auto-start. The last-used card is gently
+ *  highlighted, but the doctor still taps one. */
+export function TypePicker({ types, lastUsed, onPick, onCancel }: { types: PickerType[]; lastUsed: string | null; onPick: (id: string) => void; onCancel: () => void }) {
+  return (
+    <Sheet title="New case" onEscape={onCancel} left={<button type="button" className={styles.textButton} onClick={onCancel}>Cancel</button>}>
+      <h2 style={{ textAlign: "center", color: NAVY, fontSize: 20, fontWeight: 700, margin: "12px 0 18px" }}>What are you reporting?</h2>
+      <div style={{ display: "grid", gap: 12 }}>
+        {types.map((t) => {
+          const isLast = t.id === lastUsed;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => onPick(t.id)}
+              aria-label={`${t.name}${TYPE_SUBTITLE[t.id] ? ` — ${TYPE_SUBTITLE[t.id]}` : ""}${isLast ? " (last used)" : ""}`}
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: 8,
+                padding: "26px 16px",
+                minHeight: 136,
+                width: "100%",
+                borderRadius: 16,
+                cursor: "pointer",
+                textAlign: "center",
+                background: "#fff",
+                color: NAVY,
+                border: isLast ? `2px solid ${BLUE}` : "1px solid var(--divider)",
+                boxShadow: isLast ? "0 0 0 3px rgba(31,78,140,0.12)" : "0 1px 3px rgba(0,0,0,0.06)",
+              }}
+            >
+              <span style={{ color: BLUE }}>
+                <TypeIcon id={t.id} size={40} />
+              </span>
+              <span style={{ fontSize: 18, fontWeight: 700 }}>{t.name}</span>
+              {TYPE_SUBTITLE[t.id] && <span style={{ fontSize: 14, color: "var(--secondary)", fontWeight: 400 }}>{TYPE_SUBTITLE[t.id]}</span>}
+              {isLast && <span style={{ fontSize: 12, color: BLUE, fontWeight: 600 }}>Last used</span>}
+            </button>
+          );
+        })}
+      </div>
+    </Sheet>
   );
 }
 
@@ -102,10 +172,11 @@ export default function NewCaseFlow({
   onTooShort?: () => void;
 }) {
   const types = reportTypes && reportTypes.length ? reportTypes : [{ id: "histopathology", name: "Histopathology" }];
-  const [stage, setStage] = useState<"recording" | "processing" | "confirm">("recording");
-  const [chosenType, setChosenType] = useState<string>(
-    defaultType && types.some((t) => t.id === defaultType) ? defaultType : types[0].id
-  );
+  // The last-used type is only a gentle highlight on the picker — never auto-start.
+  const lastUsed = defaultType && types.some((t) => t.id === defaultType) ? defaultType : null;
+  // More than one type: ask "What are you reporting?" first. One type: straight to recording.
+  const [stage, setStage] = useState<"picker" | "recording" | "processing" | "confirm">(types.length > 1 ? "picker" : "recording");
+  const [chosenType, setChosenType] = useState<string>(lastUsed ?? types[0].id);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -141,6 +212,19 @@ export default function NewCaseFlow({
     }
   };
 
+  if (stage === "picker") {
+    return (
+      <TypePicker
+        types={types}
+        lastUsed={lastUsed}
+        onCancel={onClose}
+        onPick={(id) => {
+          setChosenType(id);
+          setStage("recording"); // recording starts straight away for that type
+        }}
+      />
+    );
+  }
   if (stage === "processing") return <ProcessingSheet title="New case" />;
   if (stage === "confirm" && draft) {
     return (
@@ -160,7 +244,7 @@ export default function NewCaseFlow({
     <>
       <RecordingSheet
         title="New case"
-        topSlot={<TypeSwitch types={types} value={chosenType} onChange={setChosenType} />}
+        topSlot={<TypeLabel type={types.find((t) => t.id === chosenType) ?? types[0]} />}
         onCancel={onClose}
         onDone={(audio) => process(audio)}
         holdKeyName={holdKeyName}
