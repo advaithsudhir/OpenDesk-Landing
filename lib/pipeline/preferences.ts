@@ -58,15 +58,38 @@ const DIAGNOSIS = /\b(\w*oma|malignan\w*|dysplas\w*|metastat\w*|invasi\w*)\b/i;
 
 const hasNumber = (s: string) => /\d/.test(s) || NUMBER_WORDS.test(s) || ROMAN.test(s);
 
+const words = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(/\s+/).filter(Boolean);
+
+/** A word with any regular plural ending removed ("cysts"→"cyst", "boxes"→"box", "lobules"→"lobule"). */
+const singular = (w: string) => w.replace(/ies$/, "y").replace(/(s|x|z|ch|sh)es$/, "$1").replace(/s$/, "");
+
+/**
+ * True when from→to differs only by making a word singular or plural
+ * ("cyst"→"cysts", "lobules"→"lobule"). Singular vs plural is a count — one
+ * finding or many — so it's never a safe, meaning-preserving edit.
+ */
+export function isPluralChange(fromText: string, toText: string): boolean {
+  const a = words(fromText);
+  const b = words(toText);
+  if (!a.length || a.length !== b.length) return false;
+  let changed = 0;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] === b[i]) continue;
+    if (singular(a[i]) !== singular(b[i])) return false; // a non-plural difference
+    changed++;
+  }
+  return changed > 0;
+}
+
 /** May this edit ever be applied automatically? (Only safe, meaning-preserving edits.) */
 export function isSafePreference(fromText: string, toText: string): boolean {
   const both = `${fromText} ${toText}`;
   if (hasNumber(both) || NEGATION.test(both) || LATERALITY.test(both)) return false;
   if (hasCriticalTerm(both) || DIAGNOSIS.test(both)) return false;
+  // Singular vs plural of a finding ("cyst" ↔ "cysts") is a count change: flag only, never automatic.
+  if (isPluralChange(fromText, toText)) return false;
   return true;
 }
-
-const words = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(/\s+/).filter(Boolean);
 
 /** What kind of edit this is (for the label the doctor sees). */
 export function classifyPreference(fromText: string, toText: string): PrefKind {

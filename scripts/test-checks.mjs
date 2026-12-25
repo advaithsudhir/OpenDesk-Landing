@@ -25,7 +25,7 @@ import { buildReportEmail, reportSections, reportSectionsHtml, reportSectionsHtm
 import { sendIdempotencyKey, sendReport } from "../lib/report/send.ts";
 import { checkDemoRequest, demoRequestEmail, DEMO_REQUEST_TO, RateLimiter } from "../lib/site/demoRequest.ts";
 import { fitsSection, isGrossMicroSwap } from "../lib/pipeline/sectionFit.ts";
-import { isSafePreference, classifyPreference, candidatePreferences, applyLabPreferences, learnedWordingFlags, suggestPreferences, starterCandidates, STARTER_PREFERENCES } from "../lib/pipeline/preferences.ts";
+import { isSafePreference, isPluralChange, classifyPreference, candidatePreferences, applyLabPreferences, learnedWordingFlags, suggestPreferences, starterCandidates, STARTER_PREFERENCES } from "../lib/pipeline/preferences.ts";
 import { wordAlternatives } from "../lib/app/wordAlternatives.ts";
 import { scoreSection, scoreLab } from "../lib/eval/rerunScore.ts";
 import { textKeyterms } from "../lib/pipeline/labLearning.ts";
@@ -1390,6 +1390,19 @@ test("edits touching numbers, negations, sides, critical words or diagnoses are 
   assert.equal(isSafePreference("left lobe", "right lobe"), false, "laterality");
   assert.equal(isSafePreference("tumour", "carcinoma"), false, "critical word");
   assert.equal(isSafePreference("growth", "adenoma"), false, "diagnosis -oma");
+});
+test("singular/plural of a finding noun is never automatic — flag only", () => {
+  assert.equal(isSafePreference("cyst", "cysts"), false, "cyst→cysts");
+  assert.equal(isSafePreference("cysts", "cyst"), false, "cysts→cyst (either direction)");
+  assert.equal(isSafePreference("lobule", "lobules"), false, "lobule→lobules");
+  assert.equal(isSafePreference("linear cyst", "linear cysts"), false, "plural inside a phrase");
+  assert.equal(isPluralChange("cyst", "cysts"), true);
+  assert.equal(isPluralChange("globules", "lobules"), false, "a real mishearing, not a plural toggle");
+  assert.equal(isPluralChange("cut section", "Cut section"), false, "case-only is not a plural change");
+  // A cyst→cysts rule, even if stored as auto, is never applied automatically.
+  assert.deepEqual(applyLabPreferences("A simple cyst is seen.", [{ from_text: "cyst", to_text: "cysts", kind: "spelling", auto: true }]).applied, []);
+  // It is still offered as a suggestion (flag, never fix).
+  assert.ok(suggestPreferences("A simple cyst is seen.", [{ from_text: "cyst", to_text: "cysts", kind: "spelling", auto: false }]).some((m) => /cyst/i.test(m.current_text)));
 });
 test("classify names the kind of edit", () => {
   assert.equal(classifyPreference("cut section", "Cut section"), "format");
