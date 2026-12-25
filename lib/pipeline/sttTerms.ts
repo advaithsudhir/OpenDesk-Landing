@@ -1,9 +1,10 @@
 // Words speech-to-text should listen out for, most important first:
 //   1. "biopsy number", "biopsy" (said at the start of most dictations)
 //   2. the lab's glossary
-//   3. the lab's template phrases, then words from its approved examples
+//   3. terms its doctors have typed in when correcting drafts (learned)
+//   4. the lab's template phrases, then words from its approved examples
 //      and templates
-//   4. the shared knowledge pack (config/knowledge/histopathology)
+//   5. the shared knowledge pack (config/knowledge/histopathology)
 // cut to the provider's limits (the pack is cut first).
 
 import { packKeyterms } from "../../config/knowledge/histopathology";
@@ -24,6 +25,8 @@ export function buildSttTerms(
     templates: { trigger_phrases: string[]; body?: string; name?: string; section_key?: string; id?: string }[];
     glossary: string[];
     examples?: LabExample[];
+    /** Terms this lab's doctors have typed in when correcting drafts (see correctedTerms). */
+    learnedTerms?: string[];
   },
   /** Words from this case's earlier sections, listened for ahead of the shared pack. */
   priorWords: string[] = [],
@@ -39,6 +42,7 @@ export function buildSttTerms(
   const all = [
     ...BIOPSY_TERMS,
     ...lab.glossary,
+    ...(lab.learnedTerms ?? []),
     ...lab.templates.flatMap((t) => t.trigger_phrases),
     ...priorWords,
     ...templateWords,

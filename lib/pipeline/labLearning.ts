@@ -101,6 +101,32 @@ export function aggregateEditRules(edits: EditPair[], minCount = 2, max = 15): E
 }
 
 /**
+ * Clinical terms a lab's doctors have typed in when correcting drafts — the
+ * "to" side of its repeated edits (see aggregateEditRules, already filtered to
+ * edits seen ≥ 2×). Speech-to-text listens for these so it hears them right
+ * next time ("rete ridges", "non-keratinised", "odontogenic"). Most-corrected
+ * first. Only short, word-like phrases (1–3 words, a real 4+-letter word in
+ * them, not starting with a digit) — never numbers, negations or long spans.
+ */
+export function correctedTerms(rules: EditRule[], max = 20): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const r of rules) {
+    const to = r.to.trim();
+    if (!to) continue;
+    const ws = to.split(/\s+/).filter(Boolean);
+    if (ws.length < 1 || ws.length > 3) continue;
+    if (!/[a-z]{4,}/i.test(to) || /^\d/.test(to)) continue;
+    const key = to.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(to);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/**
  * The n approved examples most like this case: same specimen type and site
  * first, then same specimen type, then same site, then the newest. One per
  * case (the latest approval).
@@ -270,4 +296,35 @@ export function onlyThisLabsRealCases(rows: LearningRow[], labId: string): Learn
     const c = Array.isArray(r.cases) ? r.cases[0] : r.cases;
     return !c?.is_test && !c?.archived;
   });
+}
+
+export type EditSummaryRow = { section_key: string; changes?: EditPair[] | null; created_at: string };
+
+/**
+ * A lab's own edit activity over a window, as INTERNAL STATS only — which
+ * sections its doctors change most, and the corrections they make again and
+ * again. Works on lab_edits rows (de-identified "from → to" word swaps, never
+ * full report text). Pure: give it the rows and a `since` date (e.g. the last
+ * seven days). Report wording stays private; this only counts.
+ */
+export function editSummary(
+  rows: EditSummaryRow[],
+  opts: { since?: Date } = {}
+): { sections: { section_key: string; edits: number }[]; topCorrections: EditRule[]; sectionsEdited: number; totalEdits: number } {
+  const since = opts.since ? opts.since.getTime() : null;
+  const bySection = new Map<string, number>();
+  const pairs: EditPair[] = [];
+  let sectionsEdited = 0;
+  for (const r of rows) {
+    if (since !== null && new Date(r.created_at).getTime() < since) continue;
+    const changes = (r.changes ?? []).filter((c) => c && (c.from || c.to));
+    if (!changes.length) continue;
+    bySection.set(r.section_key, (bySection.get(r.section_key) ?? 0) + changes.length);
+    sectionsEdited++;
+    pairs.push(...changes);
+  }
+  const sections = [...bySection]
+    .map(([section_key, edits]) => ({ section_key, edits }))
+    .sort((a, b) => b.edits - a.edits || a.section_key.localeCompare(b.section_key, "en"));
+  return { sections, topCorrections: aggregateEditRules(pairs, 2, 15), sectionsEdited, totalEdits: pairs.length };
 }

@@ -16,7 +16,7 @@ import { cleanSpecimenLabel, labelIsAutomatic, specimenLabelFrom } from "../lib/
 import { buildSttTerms, estimateTokens, MAX_TERM_TOKENS, MAX_TERMS } from "../lib/pipeline/sttTerms.ts";
 import { ABBREVIATIONS, COMPOUND_TERMS, detectSpecimen, KNOWLEDGE_PACK_STATUS, MISHEARINGS as HISTO_MISHEARINGS, packKeyterms, POLYP_TERMS, SCRIPT_FIXES } from "../config/knowledge/histopathology/index.ts";
 import { MISHEARINGS as HAEM_MISHEARINGS } from "../config/knowledge/haematology/index.ts";
-import { aggregateEditRules, deidentify, diffEdits, findMishearings, formatExamples, invertedFindingSuggestions, pickExamples } from "../lib/pipeline/labLearning.ts";
+import { aggregateEditRules, correctedTerms, deidentify, diffEdits, editSummary, findMishearings, formatExamples, invertedFindingSuggestions, pickExamples } from "../lib/pipeline/labLearning.ts";
 import { renderReview, REVIEW_PATH } from "./build-knowledge-review.mjs";
 import { BACKUP_MARK, transcribe } from "../lib/pipeline/stt.ts";
 import { loadLabContext } from "../lib/pipeline/server.ts";
@@ -25,7 +25,7 @@ import { buildReportEmail, reportSections, reportSectionsHtml, reportSectionsHtm
 import { sendIdempotencyKey, sendReport } from "../lib/report/send.ts";
 import { checkDemoRequest, demoRequestEmail, DEMO_REQUEST_TO, RateLimiter } from "../lib/site/demoRequest.ts";
 import { fitsSection, isGrossMicroSwap } from "../lib/pipeline/sectionFit.ts";
-import { isSafePreference, classifyPreference, candidatePreferences, applyLabPreferences, suggestPreferences, starterCandidates, STARTER_PREFERENCES } from "../lib/pipeline/preferences.ts";
+import { isSafePreference, classifyPreference, candidatePreferences, applyLabPreferences, learnedWordingFlags, suggestPreferences, starterCandidates, STARTER_PREFERENCES } from "../lib/pipeline/preferences.ts";
 import { wordAlternatives } from "../lib/app/wordAlternatives.ts";
 import { scoreSection, scoreLab } from "../lib/eval/rerunScore.ts";
 import { textKeyterms } from "../lib/pipeline/labLearning.ts";
@@ -1813,6 +1813,93 @@ test("a pack compound term reported as a TERM change is suppressed; others kept"
   assert.equal(isCompoundTermFlag(histopathology.checkerCompoundTerms, "an ulceroproliferative growth"), true);
   assert.equal(isCompoundTermFlag(histopathology.checkerCompoundTerms, "ulcerative"), false);
   assert.equal(isCompoundTermFlag(histopathology.checkerCompoundTerms, "carcinoma"), false);
+});
+
+console.log("learn from edits: typed edits feed learning (sub-task 1)");
+test("a typed fix (no tap-to-correct) becomes a word-level from→to pair", () => {
+  // The AI drafted this; the doctor TYPED over it. diffEdits runs on the
+  // dictation draft vs the approved text, so a hand-typed fix is captured too.
+  const draft = "The lining is non-calcific keratinised squamous epithelium.";
+  const final = "The lining is non-keratinised squamous epithelium.";
+  const pairs = diffEdits(draft, final);
+  assert.ok(
+    pairs.some((p) => /non-calcific keratinised/i.test(p.from) && /non-keratinised/i.test(p.to)),
+    "the typed swap is a from→to pair",
+  );
+});
+test("a swap a lab makes ≥2× becomes a learned mishearing rule; a one-off does not", () => {
+  const edits = [
+    { from: "erythematous edges", to: "rete ridges" },
+    { from: "erythematous edges", to: "rete ridges" },
+    { from: "dendritic", to: "odontogenic" }, // seen once only
+  ];
+  const rules = aggregateEditRules(edits); // minCount = 2
+  assert.ok(rules.some((r) => r.from === "erythematous edges" && r.to === "rete ridges" && r.count === 2));
+  assert.ok(!rules.some((r) => r.to === "odontogenic"), "a one-off swap is not learned");
+});
+
+console.log("learn from edits: corrected terms feed the transcriber (sub-task 2)");
+test("correctedTerms pulls clinical 'to' terms, skips numbers and long spans", () => {
+  const rules = [
+    { from: "erythematous edges", to: "rete ridges", count: 3 },
+    { from: "non-calcific keratinised", to: "non-keratinised", count: 2 },
+    { from: "dendritic", to: "odontogenic", count: 2 },
+    { from: "two", to: "2", count: 4 }, // a number: skipped
+    { from: "x", to: "the whole cyst wall shows mild chronic inflammation", count: 2 }, // too long: skipped
+  ];
+  const terms = correctedTerms(rules);
+  assert.deepEqual(terms, ["rete ridges", "non-keratinised", "odontogenic"]);
+});
+test("buildSttTerms lists the lab's learned terms (after the glossary, before the pack)", () => {
+  const out = buildSttTerms(
+    { templates: [], glossary: ["glossary-term"], learnedTerms: ["rete ridges", "odontogenic"] },
+    [],
+    ["pack-term"],
+  );
+  assert.ok(out.includes("rete ridges") && out.includes("odontogenic"), "learned terms are listed");
+  assert.ok(out.indexOf("rete ridges") < out.indexOf("pack-term"), "ahead of the shared pack");
+  assert.ok(out.indexOf("glossary-term") < out.indexOf("rete ridges"), "after the lab glossary");
+});
+
+console.log("learn from edits: flag, never fix — 'check this wording' (sub-task 3)");
+test("a repeated correction is flagged (not fixed) when the old form reappears", () => {
+  const rules = [{ from: "erythematous edges", to: "rete ridges", count: 2 }];
+  const flags = learnedWordingFlags(rules, "The erythematous edges are not seen.");
+  assert.equal(flags.length, 1);
+  assert.equal(flags[0].current_text, "erythematous edges");
+  assert.equal(flags[0].suggested_text, "rete ridges"); // offered, never applied
+  assert.ok(/check this wording/i.test(flags[0].reason));
+});
+test("an already-decided rule is not re-flagged (it flows through suggestPreferences)", () => {
+  const rules = [{ from: "erythematous edges", to: "rete ridges", count: 2 }];
+  const decided = [{ from_text: "erythematous edges", to_text: "rete ridges" }];
+  assert.equal(learnedWordingFlags(rules, "the erythematous edges", 0, { decided }).length, 0);
+});
+test("a pure formatting change (same words, punctuation/case only) is not flagged", () => {
+  const rules = [{ from: "cut section", to: "Cut section.", count: 2 }]; // classifyPreference === "format"
+  assert.equal(learnedWordingFlags(rules, "cut section grey-white").length, 0);
+});
+test("a very short old form is skipped unless the line gets extra care (diagnosis/impression)", () => {
+  const rules = [{ from: "red", to: "pink", count: 2 }]; // 3 letters, one word: not distinctive
+  assert.equal(learnedWordingFlags(rules, "the cut surface is red").length, 0);
+  assert.equal(learnedWordingFlags(rules, "the cut surface is red", 0, { extraCare: true }).length, 1);
+});
+
+console.log("learn from edits: weekly edit summary is internal stats only (sub-task 5)");
+test("editSummary ranks sections by edits and lists corrections seen ≥2×, within the window", () => {
+  const now = Date.now();
+  const iso = (daysAgo) => new Date(now - daysAgo * 86400000).toISOString();
+  const rows = [
+    { section_key: "microscopy", created_at: iso(1), changes: [{ from: "erythematous edges", to: "rete ridges" }, { from: "foam", to: "firm" }] },
+    { section_key: "microscopy", created_at: iso(2), changes: [{ from: "erythematous edges", to: "rete ridges" }] },
+    { section_key: "diagnosis", created_at: iso(3), changes: [{ from: "cyst", to: "dentigerous cyst" }] },
+    { section_key: "microscopy", created_at: iso(30), changes: [{ from: "old", to: "ignored" }] }, // outside the week
+  ];
+  const s = editSummary(rows, { since: new Date(now - 7 * 86400000) });
+  assert.equal(s.sections[0].section_key, "microscopy");
+  assert.equal(s.sections[0].edits, 3);
+  assert.ok(s.topCorrections.some((r) => r.from === "erythematous edges" && r.count === 2));
+  assert.ok(!s.topCorrections.some((r) => r.to === "ignored"), "edits outside the window are excluded");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

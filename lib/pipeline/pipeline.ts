@@ -31,7 +31,7 @@ import {
 import { findMishearings, formatExamples, invertedFindingSuggestions, pickExamples } from "./labLearning";
 import { stripPatientLead } from "./patientDetails";
 import { fitsSection, isGrossMicroSwap } from "./sectionFit";
-import { applyLabPreferences, suggestPreferences, type AppliedPreference } from "./preferences";
+import { applyLabPreferences, learnedWordingFlags, suggestPreferences, type AppliedPreference } from "./preferences";
 import { segmentTranscript, withoutHint, type Segment } from "./segment";
 import { newSuggestionId, rebase, type Suggestion } from "./suggestions";
 import { CHECKER_SYSTEM, CLEANER_SYSTEM, SEGMENTER_SYSTEM } from "./systemPrompts";
@@ -627,6 +627,27 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
         reason: m.reason,
         confidence: "medium",
       });
+    }
+    // FLAG, NEVER FIX: where a draft repeats a wording this lab's doctors have
+    // corrected before (≥2×), offer "check this wording" — the doctor decides.
+    // Diagnosis/impression lines get the extra look (extraCare). Already-decided
+    // rules go through suggestPreferences above, so they're excluded here.
+    {
+      const extraCare = key === rt.moveToDiagnosis?.section || /diagnos|impression/i.test(key);
+      for (const m of learnedWordingFlags(lab.editRules ?? [], text, base.length, { decided: lab.preferences ?? [], extraCare })) {
+        if (suggestions.some((o) => m.start < o.end && m.end > o.start)) continue;
+        suggestions.push({
+          id: newSuggestionId(),
+          section_key: key,
+          start: m.start,
+          end: m.end,
+          current_text: m.current_text,
+          suggested_text: m.suggested_text,
+          kind: "possible_mishearing",
+          reason: m.reason,
+          confidence: "medium",
+        });
+      }
     }
     // A bare diagnosis noun trailing a non-diagnosis section after other content
     // ("… are adequate. Iron deficiency anaemia."): OFFER a move to Diagnosis.

@@ -10,7 +10,7 @@ import { createAdminClient } from "../supabase/admin";
 import { createClient } from "../supabase/server";
 export { matchesPattern } from "./biopsy";
 import { labelIsAutomatic, specimenLabelFrom } from "./specimen";
-import { aggregateEditRules, onlyThisLabsRealCases, textKeyterms, type LearningRow, type EditPair, type LabExample } from "./labLearning";
+import { aggregateEditRules, correctedTerms, onlyThisLabsRealCases, textKeyterms, type LearningRow, type EditPair, type LabExample } from "./labLearning";
 import { buildSttTerms } from "./sttTerms";
 import type { LabPreference } from "./preferences";
 import { ServiceError } from "./suggestionService";
@@ -166,11 +166,12 @@ export async function loadLabContext(
 
 /**
  * Words for speech-to-text to listen out for: "biopsy number", the lab's
- * template phrases and glossary, then built-in anatomy words, within the
- * provider's limits (see sttTerms.ts).
+ * glossary, terms its doctors have typed in when correcting drafts, its
+ * template phrases, then built-in anatomy words, within the provider's limits
+ * (see sttTerms.ts).
  */
 export function sttTerms(lab: LabContext, priorWords: string[] = [], rt?: ReportType): string[] {
-  return buildSttTerms(lab, priorWords, rt?.sttKeyterms);
+  return buildSttTerms({ ...lab, learnedTerms: correctedTerms(lab.editRules ?? []) }, priorWords, rt?.sttKeyterms);
 }
 
 /** Distinctive words from the case's already-filled sections, for this recording's keyterms. */

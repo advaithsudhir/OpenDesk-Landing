@@ -161,6 +161,55 @@ export function suggestPreferences(text: string, preferences: LabPreference[], f
 }
 
 /**
+ * FLAG, NEVER FIX. The lab's own repeated corrections (edits its doctors made
+ * ≥ 2× — see aggregateEditRules), surfaced as "check this wording" notes when
+ * the old form reappears in a draft, BEFORE anyone has formally approved them
+ * as a rule. It never changes the text: the matched phrase is offered with the
+ * wording the lab usually prefers, and the doctor decides. High precision by
+ * design — only this lab's own, repeated edits fire it.
+ *
+ * Left out: pure reorderings (not a mishearing); edits the lab has already
+ * decided on (`decided`, e.g. its approved preferences — those flow through
+ * suggestPreferences); and, unless this is a diagnosis/impression line
+ * (`extraCare`), edits whose old form is too short to be distinctive (avoids
+ * noise). Diagnosis and impression lines get the extra look the spec asks for.
+ */
+export function learnedWordingFlags(
+  rules: { from: string; to: string; count: number }[],
+  text: string,
+  from = 0,
+  opts: { decided?: { from_text: string; to_text: string }[]; extraCare?: boolean } = {}
+): PreferenceMatch[] {
+  const decided = new Set((opts.decided ?? []).map((d) => `${d.from_text.toLowerCase()}→${d.to_text.toLowerCase()}`));
+  const out: PreferenceMatch[] = [];
+  for (const r of rules) {
+    const fromText = r.from.trim();
+    const toText = r.to.trim();
+    if (!fromText || !toText || fromText.toLowerCase() === toText.toLowerCase()) continue;
+    if (decided.has(`${fromText.toLowerCase()}→${toText.toLowerCase()}`)) continue;
+    if (classifyPreference(fromText, toText) === "format") continue;
+    const distinctive = fromText.split(/\s+/).filter(Boolean).length > 1 || /[a-z]{4,}/i.test(fromText);
+    if (!distinctive && !opts.extraCare) continue;
+    const boundary = /^[a-z0-9]/i.test(fromText) ? "\\b" : "";
+    const tail = /[a-z0-9]$/i.test(fromText) ? "\\b" : "";
+    const re = new RegExp(`${boundary}${escapeRe(fromText)}${tail}`, "gi");
+    for (const m of text.slice(from).matchAll(re)) {
+      const start = from + m.index!;
+      const end = start + m[0].length;
+      if (out.some((o) => start < o.end && end > o.start)) continue;
+      out.push({
+        start,
+        end,
+        current_text: m[0],
+        suggested_text: toText,
+        reason: `Check this wording — your lab has changed “${fromText}” to “${toText}” before.`,
+      });
+    }
+  }
+  return out;
+}
+
+/**
  * Applies a lab's approved, auto-applicable preferences to one section's
  * text (each whole-phrase occurrence), returning the new text and what was
  * changed. Case-insensitive match; the replacement is written as approved.

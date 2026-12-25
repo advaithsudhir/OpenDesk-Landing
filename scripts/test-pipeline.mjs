@@ -220,6 +220,24 @@ const CASES = [
     ],
   },
   {
+    // No heading words at all, gross described FIRST and microscopy after
+    // (learn-from-edits sub-task 4). The segmenter must read the gross
+    // sentences into Macroscopy and the "Sections show…" findings into
+    // Microscopy, with neither landing in the other. Made-up data.
+    name: "no headings: gross first, then microscopy (made-up)",
+    transcript:
+      "Received a single grey-white firm soft tissue measuring 2 into 1 into 0.5 centimeter, external surface smooth, " +
+      "cut surface grey-white and firm, all embedded. Sections show sheets of tumour cells with hyperchromatic nuclei " +
+      "and brisk mitotic activity. No necrosis is seen.",
+    checks: (r) => [
+      ["macroscopy has the gross (2.0 × 1.0 × 0.5 cm, embedded)", /2\.0 × 1\.0 × 0\.5 cm/.test(text(r, "macroscopy")) && /embedded/i.test(text(r, "macroscopy"))],
+      ["microscopy has the microscopy findings ('Sections show…', mitotic)", /^Sections?\s+show/i.test(text(r, "microscopy").trim()) && /mitotic/i.test(text(r, "microscopy"))],
+      ["the gross did NOT land in Microscopy", !/embedded/i.test(text(r, "microscopy")) && !/external surface/i.test(text(r, "microscopy"))],
+      ["the microscopy findings did NOT land in Macroscopy", !/mitotic/i.test(text(r, "macroscopy")) && !/tumour cells/i.test(text(r, "macroscopy"))],
+      ["nothing in Not placed", r.unassigned.length === 0],
+    ],
+  },
+  {
     // Peripheral smear (made-up data). Patient lead removed in code; RBCs,
     // WBCs and platelets fall to standard wording where they mean the same;
     // every qualifier and negation is kept; the diagnosis is numbered.
