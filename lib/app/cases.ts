@@ -12,6 +12,8 @@ export type CaseRow = {
   /** All sections of the case's report type. */
   total: number;
   sent_at: string | null;
+  /** Set once the report is approved — emailed, or marked done after copying elsewhere. */
+  approved_at: string | null;
   /** A test case (never used for learning). */
   is_test: boolean;
   /** Archived: hidden from the list, not counted, not sendable. */
@@ -47,6 +49,7 @@ export async function loadCaseRows(
       filled: sections.filter((s) => (s.text ?? "").trim()).length,
       total: sections.length || 5,
       sent_at: sends.at(-1) ?? null,
+      approved_at: (c.approved_at as string | null) ?? null,
       is_test: !!c.is_test,
       archived: !!c.archived,
       toReview: sections.reduce((n, s) => n + (Array.isArray(s.suggestions) ? s.suggestions.length : 0), 0),

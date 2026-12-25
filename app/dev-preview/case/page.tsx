@@ -86,6 +86,7 @@ export default function CasePreview() {
     filled: [5, 3, 5, 5][i],
     total: 5,
     sent_at: null,
+    approved_at: null,
     is_test: true,
     archived: false,
     toReview: i === 0 ? 1 : 0,

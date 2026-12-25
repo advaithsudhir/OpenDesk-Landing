@@ -142,6 +142,7 @@ export default function CaseView({
   const [helpOpen, setHelpOpen] = useState(false);
   const [approveAsk, setApproveAsk] = useState(false);
   const [correctedAsk, setCorrectedAsk] = useState(false);
+  const [doneAsk, setDoneAsk] = useState(false);
   // Tap-to-correct: the word/phrase the doctor tapped or selected, and where.
   const [correcting, setCorrecting] = useState<{ sectionId: string; sectionKey: SectionKey; start: number; end: number; text: string } | null>(null);
   const [flash, setFlash] = useState<Set<string>>(new Set());
@@ -217,7 +218,7 @@ export default function CaseView({
         .sort((a, b) => Number(isCriticalSuggestion(b.suggestion)) - Number(isCriticalSuggestion(a.suggestion))),
     [items]
   );
-  const sheetOpen = !!(recording || processing || versionsFor || helpOpen || approveAsk || correctedAsk || reviewing || correcting);
+  const sheetOpen = !!(recording || processing || versionsFor || helpOpen || approveAsk || correctedAsk || doneAsk || reviewing || correcting);
 
   const fail = (err: unknown) =>
     setError(err instanceof ApiError ? err.message : "Couldn't reach the server. Check your connection and try again.");
@@ -577,6 +578,7 @@ export default function CaseView({
   };
 
   const isSent = caseInfo.status === "sent";
+  const isDone = !!caseInfo.approved_at || isSent;
   const needsCorrection = isSent && caseInfo.edited_after_sending;
   /** The last send failed: its message, shown with a Retry button. */
   const [sendFailed, setSendFailed] = useState<string | null>(null);
@@ -620,6 +622,28 @@ export default function CaseView({
     await sendOrAsk();
   };
 
+  /** Mark done without emailing (the doctor copied it into the lab's own software). */
+  const markDone = async () => {
+    setBusy("done");
+    setError(null);
+    try {
+      const res = await sendJson<{ already_done: boolean; is_test: boolean }>(`/api/cases/${caseInfo.id}/done`, "POST", {});
+      setDoneAsk(false);
+      setNotice(
+        res.already_done
+          ? "This report was already marked as done."
+          : res.is_test
+            ? "Marked as done. Test case: nothing was saved for the lab to learn from."
+            : "Marked as done. A copy without the biopsy number is saved as a style example, and your edits help the AI learn."
+      );
+      router.refresh();
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBusy((b) => (b === "done" ? null : b));
+    }
+  };
+
   const keepAllAndApprove = async () => {
     setBusy("keep-all");
     setError(null);
@@ -659,6 +683,8 @@ export default function CaseView({
       setCopied(true);
       setNotice(how === "rich" ? "Copied. Paste it wherever you need the report." : "Copied as plain text (this browser can't copy formatting).");
       window.setTimeout(() => setCopied(false), 2500);
+      // Gently nudge the doctor to mark it done, if it's ready and not already done.
+      if (!isDone && !approveBlocked && canReview) window.setTimeout(() => setDoneAsk(true), 400);
     } catch {
       setError("Couldn't copy. Allow clipboard access for this site, or select the text and copy it.");
     }
@@ -1257,6 +1283,15 @@ export default function CaseView({
           <button type="button" className={`${styles.textButton} ${styles.buttonBlock}`} style={{ width: "100%" }} onClick={copyReportText}>
             {copied ? "Copied ✓" : "Copy report"}
           </button>
+          <button
+            type="button"
+            className={`${styles.textButton} ${styles.textButtonStrong} ${styles.buttonBlock}`}
+            style={{ width: "100%", border: "1px solid var(--border, #d7dbe0)", borderRadius: 10, marginTop: 6 }}
+            disabled={isDone || !!approveBlocked || !!busy}
+            onClick={() => setDoneAsk(true)}
+          >
+            {busy === "done" ? "Marking…" : isDone ? "Done ✓" : "Done — copied to lab software"}
+          </button>
         </div>
       </div>
 
@@ -1306,6 +1341,31 @@ export default function CaseView({
                 </button>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {doneAsk && (
+        <div className={styles.backdrop} style={{ alignItems: "center" }}>
+          <div className={styles.dialogCard} role="alertdialog" aria-modal="true" aria-labelledby="done-ask-title">
+            <h2 id="done-ask-title" className={styles.sheetTitle} style={{ textAlign: "left", marginBottom: 6 }}>
+              Mark this report as done?
+            </h2>
+            <p className={styles.muted} style={{ margin: "0 0 16px", fontSize: 15 }}>
+              This approves the report and saves what the lab can learn from — the same as approving, but no email is sent.
+            </p>
+            <button
+              type="button"
+              className={`${styles.button} ${styles.buttonBlock}`}
+              autoFocus
+              disabled={busy === "done"}
+              onClick={markDone}
+            >
+              {busy === "done" ? "Marking…" : "Mark as done"}
+            </button>
+            <button type="button" className={`${styles.textButton} ${styles.buttonBlock}`} style={{ width: "100%", marginTop: 6 }} onClick={() => setDoneAsk(false)}>
+              Not yet
+            </button>
           </div>
         </div>
       )}

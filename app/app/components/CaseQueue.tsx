@@ -88,7 +88,8 @@ export default function CaseQueue({ cases, currentId, labName }: { cases: CaseRo
       <div className={styles.group} style={{ marginTop: 12 }}>
         {shown.length === 0 && <p className={styles.empty}>No cases match.</p>}
         {shown.map((c) => {
-          const [label, cls] = STATUS[c.status] ?? [c.status, ""];
+          const done = c.approved_at && c.status !== "sent";
+          const [label, cls] = done ? ["Done", styles.green] : STATUS[c.status] ?? [c.status, ""];
           return (
             <Link
               key={c.id}
@@ -103,8 +104,8 @@ export default function CaseQueue({ cases, currentId, labName }: { cases: CaseRo
                 </div>
                 {c.specimen_label && <div className={styles.rowSub}>{c.specimen_label}</div>}
                 <div className={`${styles.rowStatus} ${cls}`} style={{ fontSize: 13 }}>
-                  {c.status === "sent" ? label : `${label} · ${c.filled} of ${c.total}`}
-                  {c.toReview > 0 && c.status !== "sent" && <span className={styles.reviewPill}>{c.toReview} to review</span>}
+                  {c.status === "sent" || done ? label : `${label} · ${c.filled} of ${c.total}`}
+                  {c.toReview > 0 && c.status !== "sent" && !done && <span className={styles.reviewPill}>{c.toReview} to review</span>}
                 </div>
               </div>
               <span className={styles.rowTime} style={{ fontSize: 13, textAlign: "right" }}>

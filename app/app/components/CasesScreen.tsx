@@ -22,6 +22,10 @@ const FILTERS = [
 type FilterKey = (typeof FILTERS)[number]["key"];
 
 function statusLine(c: CaseRow): { text: string; className: string } {
+  // Approved without emailing (copied into the lab's own software).
+  if (c.approved_at && c.status !== "sent") {
+    return { text: `Done ${formatTime(c.approved_at)}`, className: styles.green };
+  }
   switch (c.status) {
     case "sent":
       return { text: c.sent_at ? `Sent ${formatTime(c.sent_at)}` : "Sent", className: styles.green };

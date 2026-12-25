@@ -155,6 +155,44 @@ export async function sendReport(opts: {
   return { sent_at: sentAt as string, sent_to: to, subject: email.subject, corrected, is_test: !!theCase.is_test, already_sent: false };
 }
 
+export type DoneResult = { approved_at: string; is_test: boolean; already_done: boolean };
+
+/**
+ * "Done — copied to lab software": the same as approval (approve_case — sets
+ * approved_at, runs the learning step, and applies the same readiness blockers
+ * and the same doctor/admin-only rule), but WITHOUT sending any email. For labs
+ * that copy the report into their own software instead of emailing it from here.
+ * Idempotent: a case that's already approved or sent is left as it is (so the
+ * learning step never runs twice for it).
+ */
+export async function markCaseDone(opts: { supabase: SupabaseClient; caseId: string; userId: string }): Promise<DoneResult> {
+  const { supabase, caseId } = opts;
+  const { data: theCase } = await supabase.from("cases").select("*").eq("id", caseId).maybeSingle();
+  if (!theCase) throw new HttpError(404, "Case not found.");
+  const role = await roleIn(supabase, theCase.lab_id, opts.userId);
+  if (role !== "doctor" && role !== "admin") throw new HttpError(403, "Only a doctor can mark a report as done.");
+
+  if (theCase.approved_at || theCase.status === "sent") {
+    return { approved_at: (theCase.approved_at as string | null) ?? new Date().toISOString(), is_test: !!theCase.is_test, already_done: true };
+  }
+
+  const { data: rows, error: secErr } = await supabase.from("case_sections").select("id, section_key, text").eq("case_id", caseId);
+  if (secErr) throw new HttpError(500, "Couldn't read the case's sections.");
+  const learning = await learningPayload(supabase, theCase.biopsy_no, rows ?? []);
+  const { data: approvedAt, error } = await supabase.rpc("approve_case", {
+    p_case_id: caseId,
+    p_specimen_type: learning.specimen.specimen_type,
+    p_site: learning.specimen.site,
+    p_sections: learning.sections,
+    p_edits: learning.edits,
+  });
+  if (error) {
+    if (missingFunction(error.code)) throw new HttpError(503, "Approving isn't set up yet: run migration 20261211000000_report_sending.sql.");
+    throw error; // OD409 blockers / 42501 role / 22023 are mapped by errorResponse
+  }
+  return { approved_at: approvedAt as string, is_test: !!theCase.is_test, already_done: false };
+}
+
 /**
  * For the lab to learn from (approve_case): the de-identified approved
  * sections, the specimen type and site, and per section the changes from
