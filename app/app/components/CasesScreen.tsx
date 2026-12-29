@@ -96,7 +96,7 @@ export default function CasesScreen({
         (showArchived || !c.archived) &&
         (filter === "all" || c.status === filter) &&
         (typeFilter === "all" || c.report_type === typeFilter) &&
-        (!q || c.biopsy_no.toUpperCase().replace(/\s+/g, "").includes(q))
+        (!q || (c.biopsy_no ?? c.heard_biopsy_no ?? "").toUpperCase().replace(/\s+/g, "").includes(q))
     );
     const byDay = new Map<string, CaseRow[]>();
     for (const c of shown) {
@@ -190,7 +190,7 @@ export default function CasesScreen({
                   <Link key={c.id} href={`/app/cases/${c.id}`} className={styles.row}>
                     <div className={styles.rowMain}>
                       <div className={styles.rowTitle}>
-                  {c.biopsy_no}
+                  {c.biopsy_no ?? "No number"}
                   {multiType && <span className={styles.typeBadge}>{shortName(c.report_type)}</span>}
                   {c.is_test && <span className={styles.testBadge}>Test</span>}
                   {c.archived && <span className={styles.testBadge}>Archived</span>}

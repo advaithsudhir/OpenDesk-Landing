@@ -2,7 +2,10 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 export type CaseRow = {
   id: string;
-  biopsy_no: string;
+  /** null for a back-to-back case recorded before its number was known. */
+  biopsy_no: string | null;
+  /** The number heard when it couldn't be stored (a duplicate). */
+  heard_biopsy_no: string | null;
   specimen_label: string | null;
   report_type: string;
   status: string;
@@ -41,7 +44,8 @@ export async function loadCaseRows(
     const sends = ((c.email_log ?? []) as { sent_at: string }[]).map((e) => e.sent_at).sort();
     return {
       id: c.id,
-      biopsy_no: c.biopsy_no,
+      biopsy_no: c.biopsy_no ?? null,
+      heard_biopsy_no: (c.heard_biopsy_no as string | null) ?? null,
       specimen_label: c.specimen_label,
       report_type: (c.report_type as string | null) ?? "histopathology",
       status: c.status,

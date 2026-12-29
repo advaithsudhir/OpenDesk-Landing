@@ -46,6 +46,9 @@ export default function RecordingSheet({
   defaultMode,
   onCancel,
   onDone,
+  onNext,
+  nextDisabled,
+  keepAwake,
   holdKeyName,
   stopSignal,
   onTooShort,
@@ -59,6 +62,12 @@ export default function RecordingSheet({
   defaultMode?: Mode;
   onCancel: () => void;
   onDone: (audio: Blob, mode: Mode) => void;
+  /** Back-to-back: finish THIS recording, hand it over, and start the next at once. */
+  onNext?: (audio: Blob) => void;
+  /** Disable "Next case" (e.g. the 20-case cap is reached). */
+  nextDisabled?: boolean;
+  /** Hold a screen wake lock while recording so the phone doesn't lock mid-run. */
+  keepAwake?: boolean;
   /** Hold-to-talk: the key being held (shown as "Release … to finish"). */
   holdKeyName?: string | null;
   /** Hold-to-talk: changes when the key is released → finish recording. */
@@ -90,6 +99,8 @@ export default function RecordingSheet({
   modeRef.current = mode;
   const onDoneRef = useRef(onDone);
   onDoneRef.current = onDone;
+  const onNextRef = useRef(onNext);
+  onNextRef.current = onNext;
   const stopRef = useRef<() => void>(() => {});
 
   const seconds = () => {
@@ -210,22 +221,38 @@ export default function RecordingSheet({
     };
   }, [attempt, cleanup]);
 
-  const stop = useCallback(() => {
-    const r = recorderRef.current;
-    if (!r || r.state === "inactive") return;
-    clockRef.current.running = false;
-    r.onstop = () => {
-      const blob = new Blob(chunksRef.current, { type: r.mimeType || "audio/webm" });
-      chunksRef.current = [];
-      recorderRef.current = null;
-      cleanup();
-      onDoneRef.current(blob, modeRef.current);
-    };
-    // Keep the microphone open a moment longer so the last word isn't clipped
-    // (people often finish speaking just as they tap Stop or release the key).
-    if (r.state === "recording") window.setTimeout(() => r.state !== "inactive" && r.stop(), TAIL_MS);
-    else r.stop();
-  }, [cleanup]);
+  // Finish the current recording. `next` true: hand the audio to onNext and
+  // immediately start recording the next case (back-to-back). `next` false:
+  // hand it to onDone and stop (end of the run / single case).
+  const finish = useCallback(
+    (next: boolean) => {
+      const r = recorderRef.current;
+      if (!r || r.state === "inactive") return;
+      clockRef.current.running = false;
+      r.onstop = () => {
+        const blob = new Blob(chunksRef.current, { type: r.mimeType || "audio/webm" });
+        chunksRef.current = [];
+        recorderRef.current = null;
+        cleanup();
+        if (next && onNextRef.current) {
+          onNextRef.current(blob); // the parent enqueues it for background processing
+          setElapsed(0);
+          setQuiet(false);
+          setPhase("starting");
+          setAttempt((a) => a + 1); // start the next case's recording
+        } else {
+          onDoneRef.current(blob, modeRef.current);
+        }
+      };
+      // Keep the microphone open a moment longer so the last word isn't clipped
+      // (people often finish speaking just as they tap Stop or release the key).
+      if (r.state === "recording") window.setTimeout(() => r.state !== "inactive" && r.stop(), TAIL_MS);
+      else r.stop();
+    },
+    [cleanup]
+  );
+  const stop = useCallback(() => finish(false), [finish]);
+  const nextCase = useCallback(() => finish(true), [finish]);
   stopRef.current = stop;
 
   // Hold-to-talk: releasing the key finishes the recording. Released before
@@ -242,6 +269,32 @@ export default function RecordingSheet({
     stop();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stopSignal]);
+
+  // Keep the screen awake during a run so the phone doesn't lock mid-dictation.
+  // Re-acquire when the tab comes back to the foreground (the lock is dropped then).
+  useEffect(() => {
+    const wl = (navigator as unknown as { wakeLock?: { request: (t: string) => Promise<{ release: () => Promise<void> }> } }).wakeLock;
+    if (!keepAwake || typeof navigator === "undefined" || !wl) return;
+    let sentinel: { release: () => Promise<void> } | null = null;
+    let released = false;
+    const acquire = async () => {
+      try {
+        sentinel = await wl.request("screen");
+      } catch {
+        /* denied or not allowed right now: harmless */
+      }
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && !released) void acquire();
+    };
+    void acquire();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      released = true;
+      document.removeEventListener("visibilitychange", onVisible);
+      void sentinel?.release?.().catch(() => {});
+    };
+  }, [keepAwake]);
 
   const togglePause = () => {
     const r = recorderRef.current;
@@ -370,11 +423,24 @@ export default function RecordingSheet({
               className={styles.stopButton}
               onClick={stop}
               disabled={phase === "starting"}
-              aria-label="Stop and process the recording"
+              aria-label={onNext ? "Stop and end the run" : "Stop and process the recording"}
             >
               <span className={styles.stopSquare} />
             </button>
-            <span />
+            {onNext ? (
+              <button
+                type="button"
+                className={`${styles.textButton} ${styles.textButtonStrong}`}
+                style={{ justifySelf: "end" }}
+                onClick={nextCase}
+                disabled={phase === "starting" || !!nextDisabled}
+                aria-label="Save this case and start the next"
+              >
+                Next case
+              </button>
+            ) : (
+              <span />
+            )}
           </div>
 
           {nearLimit && (

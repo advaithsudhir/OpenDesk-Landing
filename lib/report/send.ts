@@ -198,7 +198,7 @@ export async function markCaseDone(opts: { supabase: SupabaseClient; caseId: str
  * sections, the specimen type and site, and per section the changes from
  * the AI's latest dictated draft.
  */
-async function learningPayload(supabase: SupabaseClient, biopsyNo: string, sections: { id: string; section_key: string; text: string | null }[]) {
+async function learningPayload(supabase: SupabaseClient, biopsyNo: string | null, sections: { id: string; section_key: string; text: string | null }[]) {
   const { data: history } = await supabase
     .from("section_history")
     .select("section_id, text_after, seq, created_at")

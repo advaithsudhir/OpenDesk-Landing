@@ -24,8 +24,8 @@ export function reportSections(rt: ReportType, texts: Record<string, string>, la
 }
 
 /** "B997/26"; "[TEST] B997/26"; "PBF 361/26 – Peripheral smear"; "… (Corrected)". */
-export function reportSubject(biopsyNo: string, opts: { isTest?: boolean; corrected?: boolean; suffix?: string } = {}): string {
-  return `${opts.isTest ? "[TEST] " : ""}${biopsyNo.trim()}${opts.suffix ?? ""}${opts.corrected ? " (Corrected)" : ""}`;
+export function reportSubject(biopsyNo: string | null, opts: { isTest?: boolean; corrected?: boolean; suffix?: string } = {}): string {
+  return `${opts.isTest ? "[TEST] " : ""}${(biopsyNo ?? "").trim()}${opts.suffix ?? ""}${opts.corrected ? " (Corrected)" : ""}`;
 }
 
 const escapeHtml = (s: string) =>
@@ -83,7 +83,7 @@ export type ReportEmail = { subject: string; html: string; text: string };
 /** The whole email: subject, HTML and plain text. Defaults to histopathology. */
 export function buildReportEmail(input: {
   labName: string;
-  biopsyNo: string;
+  biopsyNo: string | null;
   sections: ReportSection[];
   rt?: ReportType;
   isTest?: boolean;
@@ -107,7 +107,7 @@ export function buildReportEmail(input: {
 <div style="max-width: 640px; margin: 0 auto;">
 <p style="${FONT} font-size: 18px; font-weight: bold; margin: 0 0 2px;">${escapeHtml(labName)}</p>
 <p style="${FONT} font-size: 14px; color: #444444; margin: 0 0 16px;">${escapeHtml(reportTitle)}</p>
-<p style="${FONT} font-size: 14px; margin: 0 0 18px; padding-bottom: 12px; border-bottom: 1px solid #cccccc;"><strong>${escapeHtml(numberLabel)}:</strong> ${escapeHtml(biopsyNo.trim())}</p>
+<p style="${FONT} font-size: 14px; margin: 0 0 18px; padding-bottom: 12px; border-bottom: 1px solid #cccccc;"><strong>${escapeHtml(numberLabel)}:</strong> ${escapeHtml((biopsyNo ?? "").trim())}</p>
 ${notes.map((n) => `<p style="${FONT} font-size: 14px; font-weight: bold; color: #9a3412; margin: 0 0 14px;">${escapeHtml(n)}</p>`).join("\n")}
 ${twoColumn ? reportSectionsHtmlTwoColumn(sections) : reportSectionsHtml(sections)}
 <div style="margin: 32px 0 0; padding-top: 16px; border-top: 1px solid #e5e5e5;">${emailLogoImg()}</div>
@@ -118,7 +118,7 @@ ${twoColumn ? reportSectionsHtmlTwoColumn(sections) : reportSectionsHtml(section
   const text = [
     labName,
     reportTitle,
-    `${numberLabel}: ${biopsyNo.trim()}`,
+    `${numberLabel}: ${(biopsyNo ?? "").trim()}`,
     ...notes,
     "",
     reportSectionsText(sections, twoColumn ? "two_column" : "stacked"),

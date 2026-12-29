@@ -313,6 +313,24 @@ await test("archived cases are left out of the lab's weekly accuracy counts", as
   await as(id.docA, "select public.set_case_archived($1, false)", [id.caseA]);
 });
 
+console.log("Rapid-fire: cases without a number");
+await test("a rapid case may have no number; many un-numbered cases coexist; it can't be sent until a number is added", async () => {
+  const mk = (heard) =>
+    as(id.docA, "select public.create_rapid_case_from_dictation($1, $2, $3, $4, '[]'::jsonb, '[]'::jsonb, 'histopathology') as id", [
+      id.labA, null, heard, null,
+    ]);
+  const a = (await mk(null))[0].id;
+  const b = (await mk("B3050/26"))[0].id; // a duplicate the server kept out: number null, heard kept
+  const rows = (await db.query("select biopsy_no, heard_biopsy_no from public.cases where id in ($1, $2)", [a, b])).rows;
+  assert.ok(rows.every((r) => r.biopsy_no === null), "both stored with no number");
+  assert.ok(rows.some((r) => r.heard_biopsy_no === "B3050/26"), "the heard number is kept for the duplicate");
+  // report_blockers stops it going out until a number is added.
+  assert.match((await as(id.docA, "select public.report_blockers($1) as b", [a]))[0].b, /biopsy number/i);
+  await db.exec(`update public.cases set biopsy_no = 'B9001/26' where id = '${a}'`);
+  const after = (await as(id.docA, "select public.report_blockers($1) as b", [a]))[0].b;
+  assert.ok(after === null || !/biopsy number/i.test(after), "number blocker clears once a number is added");
+});
+
 console.log("Invites, welcome and deactivated members");
 const invitee = "aaaaaaaa-0000-0000-0000-0000000000f1";
 await db.exec(`

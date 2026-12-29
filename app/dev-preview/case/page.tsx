@@ -79,6 +79,7 @@ export default function CasePreview() {
   const queue = ["B997/26", "B996/26", "B995/26", "B994/26"].map((b, i) => ({
     id: i === 0 ? "c-test" : `c-${i}`,
     biopsy_no: b,
+    heard_biopsy_no: null,
     specimen_label: ["Toe", "Gall bladder", "Appendix", "Skin"][i],
     report_type: "histopathology",
     status: ["to_review", "pending_micro", "sent", "to_review"][i],

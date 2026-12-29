@@ -55,7 +55,10 @@ export type UnplacedItem = {
 
 type CaseInfo = {
   id: string;
-  biopsy_no: string;
+  /** null for a back-to-back case recorded before its number was known/unique. */
+  biopsy_no: string | null;
+  /** The number heard when it couldn't be stored (a duplicate), shown as a hint (after migration 20261229). */
+  heard_biopsy_no?: string | null;
   specimen_label: string | null;
   status: string;
   edited_after_sending: boolean;
@@ -273,7 +276,7 @@ export default function CaseView({
       if (toCheck) parts.push(`${toCheck} suggestion${toCheck === 1 ? "" : "s"} to check (underlined).`);
       if (res.unassigned.length) parts.push(`${res.unassigned.length} not placed — see above.`);
       if (res.biopsy_matches_case === false) {
-        parts.push(`You said biopsy ${res.biopsy_heard}, but this case is ${caseInfo.biopsy_no}. Check you're on the right case.`);
+        parts.push(`You said biopsy ${res.biopsy_heard}, but this case is ${caseInfo.biopsy_no ?? "not numbered yet"}. Check you're on the right case.`);
       }
       if (res.stt_backup) parts.push("(Transcribed by the backup speech-to-text.)");
       setNotice(parts.join(" "));
@@ -538,7 +541,9 @@ export default function CaseView({
   /* ---------- Approve ---------- */
 
   const approveBlocked =
-    filled < total
+    !(caseInfo.biopsy_no ?? "").trim()
+      ? "Add the biopsy number first."
+      : filled < total
       ? `${total - filled} section${total - filled === 1 ? "" : "s"} still empty.`
       : reviewCount > 0
         ? `${reviewCount} section${reviewCount === 1 ? " needs" : "s need"} review.`
@@ -641,6 +646,26 @@ export default function CaseView({
       fail(err);
     } finally {
       setBusy((b) => (b === "done" ? null : b));
+    }
+  };
+
+  // Add or correct the biopsy number (back-to-back cases can start without one).
+  const [numberInput, setNumberInput] = useState("");
+  const [savingNumber, setSavingNumber] = useState(false);
+  const saveNumber = async () => {
+    const n = numberInput.trim();
+    if (!n) return;
+    setSavingNumber(true);
+    setError(null);
+    try {
+      await sendJson(`/api/cases/${caseInfo.id}/number`, "POST", { biopsy_no: n });
+      setNotice("Biopsy number added.");
+      setNumberInput("");
+      router.refresh();
+    } catch (err) {
+      fail(err);
+    } finally {
+      setSavingNumber(false);
     }
   };
 
@@ -804,7 +829,7 @@ export default function CaseView({
             </Link>
             <span className={styles.phoneOnly} />
             <h1 className={styles.navTitle}>
-              {caseInfo.biopsy_no}
+              {caseInfo.biopsy_no ?? "No number"}
               {caseInfo.is_test && <span className={styles.testBadge}>Test</span>}
             </h1>
             <span style={{ justifySelf: "end" }}>
@@ -1005,7 +1030,36 @@ export default function CaseView({
                 {rt.name} report
               </div>
               <div className={styles.muted} style={{ marginTop: 6 }}>{rt.numberLabel ?? "Biopsy number"}</div>
-              <div style={{ fontSize: 22, fontWeight: 700 }}>{caseInfo.biopsy_no}</div>
+              {caseInfo.biopsy_no ? (
+                <div style={{ fontSize: 22, fontWeight: 700 }}>{caseInfo.biopsy_no}</div>
+              ) : (
+                <div className={`${styles.notice} ${styles.noticeAmber}`} style={{ marginTop: 4, textAlign: "left" }}>
+                  <p style={{ margin: "0 0 2px", fontWeight: 600 }}>
+                    {caseInfo.heard_biopsy_no
+                      ? `Heard ${caseInfo.heard_biopsy_no} – already used by another case.`
+                      : "Number missing – add it before review."}
+                  </p>
+                  <p style={{ margin: "0 0 8px", fontSize: 13 }}>This case can&apos;t be approved or sent until it has a {(rt.numberLabel ?? "biopsy number").toLowerCase()}.</p>
+                  {canReview && (
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <input
+                        className={styles.biopsyInput}
+                        style={{ margin: 0 }}
+                        value={numberInput}
+                        onChange={(e) => setNumberInput(e.target.value.toUpperCase())}
+                        placeholder={rt.numberHint ? `Type it (${rt.numberHint})` : "Type it"}
+                        autoCapitalize="characters"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        aria-label={rt.numberLabel ?? "Biopsy number"}
+                      />
+                      <button type="button" className={`${styles.button} ${styles.buttonSmall}`} disabled={savingNumber || !numberInput.trim()} onClick={saveNumber}>
+                        {savingNumber ? "Saving…" : "Save"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
               {caseInfo.specimen_label && <div className={styles.muted}>{caseInfo.specimen_label}</div>}
             </header>
 

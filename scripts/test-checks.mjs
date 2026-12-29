@@ -29,6 +29,7 @@ import { isSafePreference, isPluralChange, classifyPreference, candidatePreferen
 import { wordAlternatives } from "../lib/app/wordAlternatives.ts";
 import { scoreSection, scoreLab } from "../lib/eval/rerunScore.ts";
 import { textKeyterms } from "../lib/pipeline/labLearning.ts";
+import { RapidQueue, rapidOutcome, rapidSummary, RAPID_MAX_CASES } from "../lib/app/rapidFire.ts";
 import { hasCriticalTerm, introducesFinding, isCriticalSuggestion } from "../lib/pipeline/criticalTerms.ts";
 import { keepAllAsSaid } from "../lib/pipeline/suggestionService.ts";
 import { DISCARD_QUESTION, leavesPage, listUrlFor } from "../lib/app/navState.ts";
@@ -1913,6 +1914,104 @@ test("editSummary ranks sections by edits and lists corrections seen ≥2×, wit
   assert.equal(s.sections[0].edits, 3);
   assert.ok(s.topCorrections.some((r) => r.from === "erythematous edges" && r.count === 2));
   assert.ok(!s.topCorrections.some((r) => r.to === "ignored"), "edits outside the window are excluded");
+});
+
+console.log("rapid-fire: per-case safety flags");
+test("a missing number is flagged for attention, with guidance", () => {
+  const o = rapidOutcome({ case_id: "c1", biopsy_no: null, heard_number: null, flag: "missing" });
+  assert.equal(o.status, "attention");
+  assert.match(o.note, /Number missing – add it before review/);
+});
+test("a duplicate number is flagged and shows the number that was heard", () => {
+  const o = rapidOutcome({ case_id: "c2", biopsy_no: null, heard_number: "B3050/26", flag: "duplicate" });
+  assert.equal(o.status, "attention");
+  assert.match(o.note, /Heard B3050\/26 – already used by another case/);
+});
+test("a normal case is ready with no note", () => {
+  const o = rapidOutcome({ case_id: "c3", biopsy_no: "B101/26", heard_number: "B101/26", flag: null });
+  assert.equal(o.status, "ready");
+  assert.equal(o.note, null);
+});
+test("the run is capped at 20 cases", () => assert.equal(RAPID_MAX_CASES, 20));
+test("the summary counts cases by status", () => {
+  const s = rapidSummary([{ status: "ready" }, { status: "attention" }, { status: "processing" }, { status: "pending" }, { status: "failed" }]);
+  assert.equal(s.total, 5);
+  assert.equal(s.ready, 1);
+  assert.equal(s.attention, 1);
+  assert.equal(s.failed, 1);
+  assert.equal(s.inFlight, 2); // pending + processing
+});
+
+console.log("rapid-fire: background queue");
+await testAsync("one failed case never affects the others", async () => {
+  const done = {};
+  const errored = {};
+  const q = new RapidQueue(
+    async (id, p) => {
+      if (p.boom) throw new Error("upload failed");
+      return { id, n: p.n };
+    },
+    { concurrency: 2, maxAttempts: 3, onDone: (id, r) => (done[id] = r), onError: (id, e) => (errored[id] = String(e?.message ?? e)) }
+  );
+  q.add("a", { n: 1 });
+  q.add("bad", { boom: true });
+  q.add("c", { n: 3 });
+  q.add("d", { n: 4 });
+  await q.whenIdle();
+  assert.deepEqual(Object.keys(done).sort(), ["a", "c", "d"]);
+  assert.deepEqual(done.a, { id: "a", n: 1 });
+  assert.deepEqual(done.d, { id: "d", n: 4 });
+  assert.deepEqual(Object.keys(errored), ["bad"]);
+  assert.match(errored.bad, /upload failed/);
+});
+await testAsync("no text leaks between cases (each gets back only its own transcript)", async () => {
+  const inputs = { j1: "alpha text", j2: "bravo text", j3: "charlie text", j4: "delta text", j5: "echo text" };
+  const results = {};
+  const q = new RapidQueue(
+    async (id, p) => {
+      await new Promise((r) => setTimeout(r, (5 - p.i) * 3)); // finish out of order on purpose
+      return { id, transcript: p.transcript };
+    },
+    { concurrency: 3, onDone: (id, r) => (results[id] = r) }
+  );
+  let i = 0;
+  for (const [id, transcript] of Object.entries(inputs)) q.add(id, { transcript, i: i++ });
+  await q.whenIdle();
+  for (const [id, transcript] of Object.entries(inputs)) assert.equal(results[id].transcript, transcript, `${id} kept its own words`);
+  assert.deepEqual(Object.values(results).map((r) => r.transcript).sort(), Object.values(inputs).sort());
+});
+await testAsync("a flaky upload is retried automatically, then succeeds", async () => {
+  let tries = 0;
+  const done = {};
+  const q = new RapidQueue(
+    async (id) => {
+      tries++;
+      if (tries < 2) throw new Error("network");
+      return { id, ok: true };
+    },
+    { maxAttempts: 3, onDone: (id, r) => (done[id] = r) }
+  );
+  q.add("x", {});
+  await q.whenIdle();
+  assert.ok(done.x?.ok, "succeeded after a retry");
+  assert.equal(tries, 2);
+});
+await testAsync("never runs more than the concurrency limit at once", async () => {
+  let active = 0;
+  let peak = 0;
+  const q = new RapidQueue(
+    async () => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise((r) => setTimeout(r, 5));
+      active--;
+      return 1;
+    },
+    { concurrency: 3 }
+  );
+  for (let n = 0; n < 9; n++) q.add("j" + n, {});
+  await q.whenIdle();
+  assert.ok(peak <= 3, `peak concurrency was ${peak}`);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

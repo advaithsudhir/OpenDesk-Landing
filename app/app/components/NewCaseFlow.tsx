@@ -3,12 +3,23 @@
 // "+" on Cases: record → process (dictate-new, saves nothing) → confirm
 // (confirm-new creates the case). Cancel at any point discards the draft.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { ApiError, sendAudio, sendJson, type ApiSection, type Unassigned } from "@/lib/app/api";
 import { getReportType, isBold, sectionLabel } from "@/config/report-types";
 import { cleanSpecimenLabel, SPECIMEN_LABEL_MAX, specimenLabelFrom } from "@/lib/pipeline/specimen";
+import { useUnsavedChangesGuard } from "@/lib/app/navState";
+import {
+  RapidQueue,
+  rapidOutcome,
+  rapidSummary,
+  RAPID_CONCURRENCY,
+  RAPID_MAX_ATTEMPTS,
+  RAPID_MAX_CASES,
+  type RapidCreateResult,
+  type RapidJob,
+} from "@/lib/app/rapidFire";
 import styles from "../ui.module.css";
 import ProcessingSheet from "./ProcessingSheet";
 import RecordingSheet from "./RecordingSheet";
@@ -101,6 +112,7 @@ export default function NewCaseFlow({
   stopSignal?: number;
   onTooShort?: () => void;
 }) {
+  const router = useRouter();
   const types = reportTypes && reportTypes.length ? reportTypes : [{ id: "histopathology", name: "Histopathology" }];
   const [stage, setStage] = useState<"recording" | "processing" | "confirm">("recording");
   const [chosenType, setChosenType] = useState<string>(
@@ -108,6 +120,87 @@ export default function NewCaseFlow({
   );
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // --- Back-to-back ("rapid-fire") run ------------------------------------
+  // A run begins the first time the doctor taps "Next case". Each recording is
+  // uploaded and turned into its own case in the background; the doctor keeps
+  // recording. One failure never affects the others, and no audio or text is
+  // shared between cases.
+  const [rapid, setRapid] = useState(false);
+  const [jobs, setJobs] = useState<RapidJob[]>([]);
+  const [runEnded, setRunEnded] = useState(false);
+  const jobSeq = useRef(0);
+  const typeName = useCallback((id: string) => types.find((t) => t.id === id)?.name ?? id, [types]);
+
+  const queueRef = useRef<RapidQueue<{ blob: Blob; reportType: string }, RapidCreateResult> | null>(null);
+  const getQueue = () => {
+    if (!queueRef.current) {
+      queueRef.current = new RapidQueue<{ blob: Blob; reportType: string }, RapidCreateResult>(
+        async (id, { blob, reportType }) => {
+          // Each job uses only its own audio: a fresh draft, then its own case.
+          const d = await sendAudio<Draft>("/api/cases/dictate-new", { report_type: reportType }, blob);
+          setJobs((js) => js.map((j) => (j.id === id ? { ...j, heardNumber: d.biopsy.number ?? null } : j)));
+          return await sendJson<RapidCreateResult>("/api/cases/rapid-new", "POST", { draft_token: d.draft_token });
+          // The recording is dropped here: nothing else holds a reference to it.
+        },
+        {
+          concurrency: RAPID_CONCURRENCY,
+          maxAttempts: RAPID_MAX_ATTEMPTS,
+          // Retry only network / server / rate-limit failures (a bad upload),
+          // not a 4xx we'd just repeat.
+          retryable: (err) => !(err instanceof ApiError) || err.status === 0 || err.status === 429 || err.status >= 500,
+          onStart: (id) => setJobs((js) => js.map((j) => (j.id === id ? { ...j, status: "processing" } : j))),
+          onDone: (id, result) =>
+            setJobs((js) =>
+              js.map((j) => {
+                if (j.id !== id) return j;
+                const o = rapidOutcome(result);
+                return { ...j, status: o.status, note: o.note, caseId: result.case_id, heardNumber: o.heardNumber ?? j.heardNumber };
+              })
+            ),
+          onError: (id, err) =>
+            setJobs((js) =>
+              js.map((j) =>
+                j.id === id
+                  ? { ...j, status: "failed", error: err instanceof ApiError ? err.message : "Upload failed. Check your connection." }
+                  : j
+              )
+            ),
+        }
+      );
+    }
+    return queueRef.current;
+  };
+
+  const enqueue = (blob: Blob, reportType: string) => {
+    const index = (jobSeq.current += 1);
+    const id = `job-${index}-${Date.now()}`;
+    setJobs((js) => [...js, { id, index, reportType, caseId: null, heardNumber: null, status: "pending", note: null, error: null }]);
+    getQueue().add(id, { blob, reportType });
+  };
+
+  // "Next case": hand this recording over and keep recording (the sheet
+  // restarts on its own). The report type is captured now, so changing it
+  // afterwards only affects the next case, never one already recorded.
+  const onNext = (audio: Blob) => {
+    setRapid(true);
+    enqueue(audio, chosenType);
+  };
+
+  // Stop. In a run: send the last recording and show the session list. Single
+  // case (Next never tapped): process → confirm, exactly as before.
+  const onStop = (audio: Blob) => {
+    if (rapid) {
+      enqueue(audio, chosenType);
+      setRunEnded(true);
+    } else {
+      void process(audio);
+    }
+  };
+
+  const summary = rapidSummary(jobs);
+  // While recordings are still uploading, keep the page open.
+  useUnsavedChangesGuard(summary.inFlight > 0);
 
   const process = async (audio: Blob) => {
     setStage("processing");
@@ -141,6 +234,24 @@ export default function NewCaseFlow({
     }
   };
 
+  // The run is over (Stop or Cancel during a run): show the session list.
+  if (runEnded) {
+    return (
+      <RapidSessionList
+        jobs={jobs}
+        summary={summary}
+        typeName={typeName}
+        onOpen={(caseId) => {
+          router.push(`/app/cases/${caseId}`);
+          router.refresh();
+        }}
+        onClose={() => {
+          if (summary.inFlight > 0 && !window.confirm(`Still sending ${summary.inFlight} recording${summary.inFlight === 1 ? "" : "s"}. Leave anyway? They won't finish.`)) return;
+          onClose();
+        }}
+      />
+    );
+  }
   if (stage === "processing") return <ProcessingSheet title="New case" />;
   if (stage === "confirm" && draft) {
     return (
@@ -156,13 +267,32 @@ export default function NewCaseFlow({
       />
     );
   }
+  const atCap = jobs.length >= RAPID_MAX_CASES - 1; // this recording is the last the run can hold
   return (
     <>
       <RecordingSheet
-        title="New case"
-        topSlot={<TypeSwitch types={types} value={chosenType} onChange={setChosenType} />}
-        onCancel={onClose}
-        onDone={(audio) => process(audio)}
+        title={rapid ? "Back-to-back cases" : "New case"}
+        topSlot={
+          rapid ? (
+            <RapidRunHeader
+              caseNumber={jobs.length + 1}
+              types={types}
+              chosenType={chosenType}
+              onChangeType={setChosenType}
+              typeName={typeName}
+              jobs={jobs}
+              summary={summary}
+              atCap={atCap}
+            />
+          ) : (
+            <TypeSwitch types={types} value={chosenType} onChange={setChosenType} />
+          )
+        }
+        onCancel={rapid ? () => setRunEnded(true) : onClose}
+        onDone={(audio) => onStop(audio)}
+        onNext={(audio) => onNext(audio)}
+        nextDisabled={atCap}
+        keepAwake
         holdKeyName={holdKeyName}
         stopSignal={stopSignal}
         onTooShort={onTooShort}
@@ -528,6 +658,153 @@ export function ConfirmSheet({
         disabled={!canSave}
       >
         {saving ? "Saving…" : "Save case"}
+      </button>
+    </Sheet>
+  );
+}
+
+/** Status shown for a case in the run: [label, colour class]. */
+const RAPID_STATUS: Record<RapidJob["status"], [string, string]> = {
+  pending: ["Processing", styles.amber],
+  processing: ["Processing", styles.amber],
+  ready: ["Ready to review", styles.green],
+  attention: ["Needs attention", styles.amber],
+  failed: ["Upload failed", styles.amber],
+};
+
+function RapidJobRow({
+  job,
+  typeName,
+  onOpen,
+}: {
+  job: RapidJob;
+  typeName: (id: string) => string;
+  onOpen?: (caseId: string) => void;
+}) {
+  const [label, cls] = RAPID_STATUS[job.status];
+  const inFlight = job.status === "pending" || job.status === "processing";
+  const title = job.heardNumber ? job.heardNumber : inFlight ? "listening…" : "number not heard";
+  const sub = [typeName(job.reportType), job.note, job.error].filter(Boolean).join(" · ");
+  const body = (
+    <>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
+        <span style={{ fontWeight: 600 }}>
+          Case {job.index} · {title}
+        </span>
+        <span className={cls} style={{ fontSize: 13, whiteSpace: "nowrap" }}>
+          {label}
+        </span>
+      </div>
+      {sub && (
+        <div className={styles.rowSub} style={{ whiteSpace: "normal" }}>
+          {sub}
+        </div>
+      )}
+    </>
+  );
+  if (onOpen && job.caseId) {
+    return (
+      <button type="button" className={styles.row} style={{ display: "block", width: "100%", textAlign: "left" }} onClick={() => onOpen(job.caseId!)}>
+        {body}
+      </button>
+    );
+  }
+  return (
+    <div className={styles.row} style={{ display: "block" }}>
+      {body}
+    </div>
+  );
+}
+
+type RapidSummary = ReturnType<typeof rapidSummary>;
+
+/** Shown above the recorder during a run: where the doctor is, and progress. */
+function RapidRunHeader({
+  caseNumber,
+  types,
+  chosenType,
+  onChangeType,
+  typeName,
+  jobs,
+  summary,
+  atCap,
+}: {
+  caseNumber: number;
+  types: PickerType[];
+  chosenType: string;
+  onChangeType: (id: string) => void;
+  typeName: (id: string) => string;
+  jobs: RapidJob[];
+  summary: RapidSummary;
+  atCap: boolean;
+}) {
+  return (
+    <div style={{ display: "grid", gap: 8 }}>
+      <div style={{ fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 6 }}>
+        <TypeIcon id={chosenType} /> Case {caseNumber} · {typeName(chosenType)}
+      </div>
+      {/* Change the type for THIS (next) case only — cases already recorded keep theirs. */}
+      <TypeSwitch types={types} value={chosenType} onChange={onChangeType} />
+      {atCap && <p className={styles.hint} style={{ margin: 0 }}>20-case limit reached — tap Stop to finish this run.</p>}
+      {jobs.length > 0 && (
+        <>
+          <p className={`${styles.hint} ${summary.inFlight > 0 ? styles.noticeAmber : ""}`} style={{ margin: 0 }} aria-live="polite">
+            {summary.inFlight > 0
+              ? `Still sending ${summary.inFlight} recording${summary.inFlight === 1 ? "" : "s"} – keep this page open.`
+              : `${jobs.length} case${jobs.length === 1 ? "" : "s"} sent.`}
+          </p>
+          <div style={{ maxHeight: 132, overflowY: "auto", display: "grid", gap: 4 }}>
+            {[...jobs].reverse().map((j) => (
+              <RapidJobRow key={j.id} job={j} typeName={typeName} />
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** The run's cases with their status, during and after the run. Tap one to review it. */
+function RapidSessionList({
+  jobs,
+  summary,
+  typeName,
+  onOpen,
+  onClose,
+}: {
+  jobs: RapidJob[];
+  summary: RapidSummary;
+  typeName: (id: string) => string;
+  onOpen: (caseId: string) => void;
+  onClose: () => void;
+}) {
+  return (
+    <Sheet
+      title="Back-to-back cases"
+      full
+      onEscape={onClose}
+      left={
+        <button type="button" className={styles.textButton} onClick={onClose}>
+          Done
+        </button>
+      }
+    >
+      <p className={`${styles.notice} ${summary.inFlight > 0 ? styles.noticeAmber : ""}`} aria-live="polite" style={{ marginTop: 4 }}>
+        {summary.inFlight > 0
+          ? `Still sending ${summary.inFlight} recording${summary.inFlight === 1 ? "" : "s"} – keep this page open.`
+          : `${summary.total} case${summary.total === 1 ? "" : "s"} in this run.`}
+      </p>
+      <p className={styles.hint} style={{ margin: "6px 4px 12px" }}>
+        {summary.ready} ready to review · {summary.attention} need attention
+        {summary.failed ? ` · ${summary.failed} didn’t send` : ""}
+      </p>
+      <div className={styles.group}>
+        {jobs.map((j) => (
+          <RapidJobRow key={j.id} job={j} typeName={typeName} onOpen={onOpen} />
+        ))}
+      </div>
+      <button type="button" className={`${styles.button} ${styles.buttonBlock}`} style={{ marginTop: 20 }} onClick={onClose}>
+        Done
       </button>
     </Sheet>
   );

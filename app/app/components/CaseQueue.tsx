@@ -44,7 +44,7 @@ export default function CaseQueue({ cases, currentId, labName }: { cases: CaseRo
   const shown = useMemo(() => {
     const q = query.trim().toUpperCase().replace(/\s+/g, "");
     return cases.filter(
-      (c) => (filter === "all" || c.status === filter) && (!q || c.biopsy_no.toUpperCase().replace(/\s+/g, "").includes(q))
+      (c) => (filter === "all" || c.status === filter) && (!q || (c.biopsy_no ?? c.heard_biopsy_no ?? "").toUpperCase().replace(/\s+/g, "").includes(q))
     );
   }, [cases, query, filter]);
 
@@ -99,7 +99,7 @@ export default function CaseQueue({ cases, currentId, labName }: { cases: CaseRo
             >
               <div className={styles.rowMain}>
                 <div className={styles.rowTitle}>
-                  {c.biopsy_no}
+                  {c.biopsy_no ?? "No number"}
                   {c.is_test && <span className={styles.testBadge}>Test</span>}
                 </div>
                 {c.specimen_label && <div className={styles.rowSub}>{c.specimen_label}</div>}

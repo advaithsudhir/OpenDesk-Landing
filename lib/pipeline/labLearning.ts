@@ -28,8 +28,8 @@ export const ENOUGH_EXAMPLES = 3;
  * ("B999/26", "B 999 / 26"). Reports hold no patient details, so with the
  * number gone the copy can't be linked back to a patient.
  */
-export function deidentify(text: string, biopsyNo: string): string {
-  const compact = biopsyNo.replace(/\s+/g, "");
+export function deidentify(text: string, biopsyNo: string | null | undefined): string {
+  const compact = (biopsyNo ?? "").replace(/\s+/g, "");
   if (!compact) return text;
   const pattern = compact
     .split("")
