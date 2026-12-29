@@ -429,6 +429,28 @@ await test("staff can't read report text, history or examples directly (they're 
   }
 });
 
+console.log("Weekly edit summary: counts for the internal console, never report text");
+await test("a member and staff get a lab's edit activity; an outsider can't", async () => {
+  // Staff (two-step) can read the aggregated activity, just like weekly stats.
+  const staffRows = await as(opStaff, "select * from public.lab_edit_activity($1, 365)", [id.labA], STAFF);
+  assert.ok(staffRows.length >= 1, "staff see Lab A's edit activity");
+  // ONLY the three safe columns come back — never ai_text / final_text.
+  assert.deepEqual(Object.keys(staffRows[0]).sort(), ["changes", "created_at", "section_key"]);
+  // The seeded edit's section wording ('but measuring' / 'bit measuring') must
+  // not leave the database; only the 'from → to' swap ('but' → 'bit') does.
+  assert.doesNotMatch(JSON.stringify(staffRows), /measuring/, "section wording (ai_text/final_text) never leaves the database");
+  // A lab member reads their own lab's; a doctor from another lab is refused.
+  assert.ok((await as(id.docA, "select * from public.lab_edit_activity($1, 365)", [id.labA])).length >= 1);
+  assert.ok(await refused(id.docB, "select * from public.lab_edit_activity($1, 365)", [id.labA]));
+});
+await test("edit activity leaves out test and archived cases", async () => {
+  // An edit made against a TEST case must not appear in the counts.
+  await db.exec(`insert into public.lab_edits (lab_id, case_id, section_key, ai_text, final_text, changes)
+                 values ('${id.labA}', '${id.testA}', 'diagnosis', 'made-up', 'made-up', '[{"from":"a","to":"b"}]')`);
+  const rows = await as(opStaff, "select * from public.lab_edit_activity($1, 365)", [id.labA], STAFF);
+  assert.ok(rows.every((r) => r.section_key !== "diagnosis"), "the test case's edit is excluded");
+});
+
 console.log("Support access: granted by a lab admin, 24 hours, every view logged");
 await test("without a grant, staff can't list or open a lab's cases", async () => {
   assert.ok(await refused(opStaff, "select * from public.support_lab_cases($1)", [id.labA], STAFF));

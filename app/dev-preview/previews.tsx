@@ -7,6 +7,7 @@
 
 import NewCaseFlow, { ConfirmSheet, type Draft } from "../app/components/NewCaseFlow";
 import CaseView, { type CaseSection } from "../app/components/CaseView";
+import WeeklyEditSummary from "../app/components/WeeklyEditSummary";
 
 const TYPES = [
   { id: "histopathology", name: "Histopathology" },
@@ -121,6 +122,38 @@ export function SmearCasePreview() {
       labName="Made-up Test Lab"
       blankOptions={{}}
       correctionData={{ vocabulary: ["anaemia", "neutrophilia"], pastCorrections: [] }}
+    />
+  );
+}
+
+// The internal "Weekly edit summary" panel with MADE-UP counts (no report text).
+export function WeeklyEditSummaryPreview() {
+  const iso = (daysAgo: number) => {
+    const d = new Date();
+    d.setDate(d.getDate() - daysAgo);
+    const dow = (d.getDay() + 6) % 7; // Monday = 0
+    d.setDate(d.getDate() - dow);
+    return d.toISOString().slice(0, 10);
+  };
+  return (
+    <WeeklyEditSummary
+      sinceDays={7}
+      topSections={[
+        { section_key: "microscopy", edits: 9 },
+        { section_key: "diagnosis", edits: 5 },
+        { section_key: "macroscopy", edits: 3 },
+      ]}
+      topCorrections={[
+        { from: "cyst", to: "cysts", count: 4 },
+        { from: "benign", to: "benign-appearing", count: 3 },
+        { from: "6mm", to: "6 mm", count: 2 },
+      ]}
+      weeks={[
+        { week: iso(21), cases: 11, sections_dictated: 48, sections_unchanged: 39 },
+        { week: iso(14), cases: 14, sections_dictated: 60, sections_unchanged: 52 },
+        { week: iso(7), cases: 9, sections_dictated: 40, sections_unchanged: 36 },
+        { week: iso(0), cases: 6, sections_dictated: 26, sections_unchanged: 23 },
+      ]}
     />
   );
 }

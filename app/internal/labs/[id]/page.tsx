@@ -4,6 +4,8 @@ import { requireStaff } from "@/lib/internal/staff";
 import styles from "../../internal.module.css";
 import { StatusBadge, when } from "../../ui";
 import AccuracyOverTime, { type WeekStat } from "../../../app/components/AccuracyOverTime";
+import WeeklyEditSummary from "../../../app/components/WeeklyEditSummary";
+import { editSummary, type EditSummaryRow } from "@/lib/pipeline/labLearning";
 import LabControls from "./LabControls";
 import MemberControls from "./MemberControls";
 
@@ -60,6 +62,13 @@ export default async function InternalLabPage({ params }: { params: Promise<{ id
   const l = d.lab;
   // Accuracy over time (counts only; staff are allowed by lab_weekly_stats).
   const { data: weekly } = await supabase.rpc("lab_weekly_stats", { p_lab_id: id, p_weeks: 12 });
+
+  // Weekly edit summary: which sections are edited most and which corrections
+  // repeat (last 7 days). The RPC returns only section_key / changes / time —
+  // never report text — and aggregation to counts happens here.
+  const EDIT_WINDOW_DAYS = 7;
+  const { data: editRows } = await supabase.rpc("lab_edit_activity", { p_lab_id: id, p_days: EDIT_WINDOW_DAYS });
+  const edits = editSummary((editRows ?? []) as EditSummaryRow[]);
 
   return (
     <>
@@ -167,6 +176,22 @@ export default async function InternalLabPage({ params }: { params: Promise<{ id
           )}
         </section>
       </div>
+
+      <section className={styles.panel} aria-labelledby="edits" style={{ marginTop: 16 }}>
+        <h2 id="edits" className={styles.h2} style={{ marginTop: 0 }}>
+          Weekly edit summary
+        </h2>
+        <p className={styles.small} style={{ marginTop: 0 }}>
+          Internal stats only — section and correction counts, never report text. Most-edited sections and repeated
+          corrections over the last 7 days; cases finished and the share of sections approved unchanged, week by week.
+        </p>
+        <WeeklyEditSummary
+          sinceDays={EDIT_WINDOW_DAYS}
+          topSections={edits.sections}
+          topCorrections={edits.topCorrections}
+          weeks={(weekly ?? []) as WeekStat[]}
+        />
+      </section>
 
       <section className={styles.panel} aria-labelledby="accuracy" style={{ marginTop: 16 }}>
         <h2 id="accuracy" className={styles.h2} style={{ marginTop: 0 }}>
