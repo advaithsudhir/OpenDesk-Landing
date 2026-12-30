@@ -16,7 +16,7 @@ export default async function CasePage({ params }: { params: Promise<{ id: strin
   const { supabase, user, lab, role } = await getAppContext();
   if (!lab) return <NoLab />;
 
-  const [caseRes, sectionsRes, unplacedRes, membersRes, queue, blanksRes, backupRes, sendRes] = await Promise.all([
+  const [caseRes, sectionsRes, unplacedRes, membersRes, queue, blanksRes, backupRes, sendRes, correctionsRes] = await Promise.all([
     supabase
       .from("cases")
       .select("*") // "*": works before and after the report_type migration
@@ -52,6 +52,15 @@ export default async function CasePage({ params }: { params: Promise<{ id: strin
       .like("model", `%${BACKUP_MARK}`),
     // The latest email of this report ("*": works before and after the sending migration).
     supabase.from("email_log").select("*").eq("case_id", id).order("sent_at", { ascending: false }).limit(1),
+    // Tap-to-correct: the lab's own accepted term corrections (runs with the batch, not after it).
+    supabase
+      .from("suggestion_feedback")
+      .select("heard_text, final_text")
+      .eq("lab_id", lab.id)
+      .eq("accepted", true)
+      .in("kind", ["term", "possible_mishearing"])
+      .order("created_at", { ascending: false })
+      .limit(200),
   ]);
   const last = sendRes.data?.[0];
   const lastSend = last
@@ -107,14 +116,7 @@ export default async function CasePage({ params }: { params: Promise<{ id: strin
       ].map((w) => w.toLowerCase())
     ),
   ];
-  const { data: correctionRows } = await supabase
-    .from("suggestion_feedback")
-    .select("heard_text, final_text")
-    .eq("lab_id", lab.id)
-    .eq("accepted", true)
-    .in("kind", ["term", "possible_mishearing"])
-    .order("created_at", { ascending: false })
-    .limit(200);
+  const correctionRows = correctionsRes.data;
   const seenCorr = new Set<string>();
   const pastCorrections: { from: string; to: string }[] = [];
   for (const r of correctionRows ?? []) {
