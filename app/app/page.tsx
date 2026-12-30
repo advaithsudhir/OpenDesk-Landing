@@ -14,7 +14,7 @@ export default async function CasesPage({ searchParams }: { searchParams: Promis
   // The first-time welcome, once per person.
   if (await needsWelcome()) redirect("/app/welcome");
   const { cases, failed } = await loadCaseRows(supabase, lab.id);
-  const reportTypes = visibleReportTypes(lab.hidden_report_types, cases.map((c) => c.report_type));
+  const reportTypes = visibleReportTypes(lab.hidden_report_types, cases.map((c) => c.report_type), lab.type_settings);
 
   return (
     <>

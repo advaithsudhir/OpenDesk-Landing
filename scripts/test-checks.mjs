@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { fnac, fluidCytology, histopathology, papSmear, peripheralSmear, REPORT_TYPES, sectionKeys, sttContextFor } from "../config/report-types/index.ts";
+import { visibleReportTypes } from "../lib/app/reportTypes.ts";
 import { checkTemplateUse, fillTemplate, isFillerOnly, normaliseDimensions, normaliseTnmStaging, runReportChecks, findNonLatin, trailingDiagnosisClause, isImpressionLeadInOmission, isCompoundTermFlag } from "../reportChecks.ts";
 import { MISSING_REASON, resolveAssignments } from "../lib/pipeline/assign.ts";
 import { findBiopsyNumber, formatSmearNumber, isBiopsyLeadOnly, removeWordSequence, spokenToId } from "../lib/pipeline/biopsy.ts";
@@ -1624,6 +1625,20 @@ test("a patient line is stripped from a cytology dictation (no name reaches the 
     assert.ok(!/Meena/i.test(r.text), "the name is gone");
     assert.match(r.text, /smears show reactive cells/i, "the findings stay");
   }
+});
+
+test("cytology types are opt-in: hidden by default, shown when switched on or already used", () => {
+  const ids = (list) => list.map((t) => t.id);
+  // A normal lab: only the shipped types; no cytology.
+  const off = ids(visibleReportTypes([], []));
+  assert.ok(off.includes("histopathology") && off.includes("peripheral_smear"), "shipped types show");
+  for (const id of ["fnac", "fluid_cytology", "pap_smear"]) assert.ok(!off.includes(id), `${id} hidden by default`);
+  // Switched on for this lab via type_settings: only the ones enabled appear.
+  const on = ids(visibleReportTypes([], [], { fnac: { enabled: true }, pap_smear: { enabled: true } }));
+  assert.ok(on.includes("fnac") && on.includes("pap_smear"), "enabled types show");
+  assert.ok(!on.includes("fluid_cytology"), "a type not switched on stays hidden");
+  // A lab that already has cases of a type keeps seeing it.
+  assert.ok(ids(visibleReportTypes([], ["fluid_cytology"])).includes("fluid_cytology"), "existing cases keep the type visible");
 });
 
 /* ------------------------------------------------------------------ */

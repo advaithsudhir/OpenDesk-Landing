@@ -22,6 +22,8 @@ export const fluidCytology: ReportType = {
   name: "Fluid cytology",
   shortName: "Fluid",
   pickerSubtitle: "Pleural, ascitic, CSF, urine…",
+  optIn: true, // preview: shown only to labs that switch it on
+
   reportNoun: "body fluid cytology report",
 
   sections: [

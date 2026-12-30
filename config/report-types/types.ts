@@ -59,6 +59,13 @@ export type ReportType = {
   shortName?: string;
   /** One-line subtitle under the name on the type-picker card (e.g. "Cervical cytology"). */
   pickerSubtitle?: string;
+  /**
+   * Opt-in: hidden from every lab's picker, case-list filter and settings
+   * unless the lab has switched it on (labs.type_settings "<id>": { enabled:
+   * true }) or already has cases of it. Used to ship a new type to a test lab
+   * without exposing it to every lab. A normal type (no flag) is shown to all.
+   */
+  optIn?: boolean;
   /** e.g. "histopathology report", used in the AI instructions. */
   reportNoun: string;
   sections: SectionDef[];

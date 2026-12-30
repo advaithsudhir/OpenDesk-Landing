@@ -3,6 +3,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { aggregateEditRules } from "@/lib/pipeline/labLearning";
 import { candidatePreferences, starterCandidates, type PrefKind } from "@/lib/pipeline/preferences";
 import { REPORT_TYPES } from "@/config/report-types";
+import { enabledReportTypes } from "@/lib/app/reportTypes";
 import type { WeekStat } from "../components/AccuracyOverTime";
 import type { RTInfo, StandardPhraseRow } from "../components/ReportTypesSection";
 import NoLab from "../components/NoLab";
@@ -78,7 +79,12 @@ export default async function SettingsPage() {
   const phrases = (phraseRows ?? []) as StandardPhraseRow[];
   // Offer a label override for each type's review sections (the ones shown on
   // the case page), e.g. Diagnosis → Impression.
-  const rtTypes: RTInfo[] = Object.values(REPORT_TYPES).map((rt) => {
+  // Opt-in types (e.g. cytology in preview) only appear in settings once the
+  // lab has switched them on; every other lab never sees them here.
+  const enabledTypes = enabledReportTypes(lab.type_settings);
+  const rtTypes: RTInfo[] = Object.values(REPORT_TYPES)
+    .filter((rt) => !rt.optIn || enabledTypes.has(rt.id))
+    .map((rt) => {
     const optional = new Set(rt.optionalSections ?? []);
     return {
       id: rt.id,
