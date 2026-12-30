@@ -38,7 +38,7 @@ function statusLine(c: CaseRow): { text: string; className: string } {
   }
 }
 
-export type PickerType = { id: string; name: string; short: string };
+export type PickerType = { id: string; name: string; short: string; subtitle?: string };
 
 export default function CasesScreen({
   cases,
@@ -221,9 +221,10 @@ export default function CasesScreen({
         <NewCaseFlow
           labId={labId}
           biopsyPattern={biopsyPattern}
-          reportTypes={reportTypes.map((t) => ({ id: t.id, name: t.name }))}
+          reportTypes={reportTypes.map((t) => ({ id: t.id, name: t.name, subtitle: t.subtitle }))}
           defaultType={cases[0]?.report_type ?? reportTypes[0]?.id ?? null}
           sectionLabels={sectionLabels}
+          pickFirst={!holding}
           holdKeyName={holding ? keyLabel(holdKey) : null}
           stopSignal={holding ? stopSignal : undefined}
           onTooShort={() => {

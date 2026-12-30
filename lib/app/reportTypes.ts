@@ -1,6 +1,6 @@
 import { REPORT_TYPES } from "@/config/report-types";
 
-export type VisibleType = { id: string; name: string; short: string };
+export type VisibleType = { id: string; name: string; short: string; subtitle?: string };
 
 /**
  * The lab's report types for the sample picker and case-list filter: hidden
@@ -17,8 +17,8 @@ export function visibleReportTypes(
   const all = Object.values(REPORT_TYPES);
   const shown = all
     .filter((rt) => !hiddenSet.has(rt.id))
-    .map((rt, i) => ({ id: rt.id, name: rt.name, short: rt.shortName ?? rt.name, order: i, count: counts.get(rt.id) ?? 0 }))
+    .map((rt, i) => ({ id: rt.id, name: rt.name, short: rt.shortName ?? rt.name, subtitle: rt.pickerSubtitle, order: i, count: counts.get(rt.id) ?? 0 }))
     .sort((a, b) => b.count - a.count || a.order - b.order);
-  const list = shown.map(({ id, name, short }) => ({ id, name, short }));
+  const list = shown.map(({ id, name, short, subtitle }) => ({ id, name, short, subtitle }));
   return list.length ? list : [{ id: "histopathology", name: "Histopathology", short: "Histo" }];
 }

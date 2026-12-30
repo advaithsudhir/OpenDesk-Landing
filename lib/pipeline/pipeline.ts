@@ -710,6 +710,33 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
     newParts.set(key, { raw: rawNew, cleaned: cleanedNew, removed: chatter });
   }
 
+  /* 9b. Required sections not dictated: leave empty, flag "Not dictated" */
+  // e.g. the impression / interpretation on a cytology report. The tool never
+  // fills it in; it flags the empty section so the doctor adds it before
+  // approving. Only when the section is currently empty (never overwrites text
+  // that is already there, e.g. an impression dictated in an earlier pass).
+  for (const key of rt.requireDictated ?? []) {
+    if (results.has(key) || !keys.includes(key) || existing(key).trim()) continue;
+    results.set(key, {
+      section_key: key,
+      mode: "replace",
+      expected_text: existing(key),
+      raw_transcript: "",
+      text: "",
+      check_source: "",
+      suggestions: [],
+      auto_changes: [],
+      ai_flags: [],
+      check_issues: [],
+      needs_review: false,
+    });
+    addIssue(key, {
+      source: "pipeline",
+      type: "NOT_DICTATED",
+      message: `Not dictated — add the ${sectionLabel(rt, key).toLowerCase()} before approving.`,
+    });
+  }
+
   /* 10. Checker: one call for every cleaned section ------------------- */
 
   const checkerInputs: CheckerInput[] = cleanKeys

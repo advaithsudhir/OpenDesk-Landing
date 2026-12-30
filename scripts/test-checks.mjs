@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { histopathology, peripheralSmear, REPORT_TYPES, sectionKeys, sttContextFor } from "../config/report-types/index.ts";
+import { fnac, fluidCytology, histopathology, papSmear, peripheralSmear, REPORT_TYPES, sectionKeys, sttContextFor } from "../config/report-types/index.ts";
 import { checkTemplateUse, fillTemplate, isFillerOnly, normaliseDimensions, normaliseTnmStaging, runReportChecks, findNonLatin, trailingDiagnosisClause, isImpressionLeadInOmission, isCompoundTermFlag } from "../reportChecks.ts";
 import { MISSING_REASON, resolveAssignments } from "../lib/pipeline/assign.ts";
 import { findBiopsyNumber, formatSmearNumber, isBiopsyLeadOnly, removeWordSequence, spokenToId } from "../lib/pipeline/biopsy.ts";
@@ -1550,6 +1550,83 @@ test("'reduced in severe cases' is NOT split (no 'suggestive of' / 'consistent w
   assert.ok(!seg.segments.some((s) => s.heading === "diagnosis"));
 });
 
+/* ------------------------------------------------------------------ */
+console.log("Cytology report types (FNAC, fluid, Pap)");
+
+test("all three cytology types are registered, smear-numbered, with a bold impression", () => {
+  for (const [rt, id, impression] of [
+    [fnac, "fnac", "impression"],
+    [fluidCytology, "fluid_cytology", "impression"],
+    [papSmear, "pap_smear", "interpretation"],
+  ]) {
+    assert.equal(REPORT_TYPES[id], rt, `${id} registered`);
+    assert.equal(rt.numberFormat, "smear", `${id} uses the smear number format`);
+    assert.ok(rt.numberPrefix, `${id} has a (placeholder) number prefix`);
+    assert.equal(rt.sections.find((s) => s.key === impression).bold, true, `${id} impression is bold`);
+    assert.ok(rt.commonMishearings.length > 0, `${id} has mishearings`);
+    assert.ok((rt.sttKeyterms ?? []).length > 0, `${id} has STT keyterms`);
+    assert.ok((rt.safetyTerms ?? []).length > 0, `${id} guards category / verdict words`);
+  }
+});
+
+test("FNAC has no one-tap normal (sentence templates instead); fluid and Pap do", () => {
+  assert.equal(fnac.normalFill, undefined, "FNAC has no single normal");
+  assert.ok((fnac.standardPhrases ?? []).length > 0, "FNAC offers sentence templates instead");
+  assert.deepEqual(Object.keys(fluidCytology.normalFill).sort(), ["impression", "microscopy"]);
+  assert.match(fluidCytology.normalFill.impression, /negative for malignancy/i);
+  assert.deepEqual(Object.keys(papSmear.normalFill).sort(), ["adequacy", "interpretation"]);
+  assert.match(papSmear.normalFill.interpretation, /NILM/);
+  assert.match(papSmear.normalFill.adequacy, /satisfactory/i);
+  assert.deepEqual(papSmear.optionalSections, ["recommendation"]);
+});
+
+// (1) A category or verdict is never changed — a change is flagged, not applied.
+test("a changed category or verdict is flagged, a faithful one is not (FNAC, fluid, Pap)", () => {
+  const flagged = (rt, raw, cleaned) =>
+    runReportChecks(raw, cleaned, "", rt.safetyTerms ?? []).issues.some((i) => i.type === "CRITICAL_TERM");
+  // Pap: LSIL must never become HSIL; benign must never become atypical.
+  assert.ok(flagged(papSmear, "Interpretation LSIL.", "Interpretation HSIL."), "LSIL → HSIL flagged");
+  assert.ok(flagged(papSmear, "Benign cellular changes.", "Atypical squamous cells."), "benign → atypical flagged");
+  // FNAC: benign must never become suspicious / malignant.
+  assert.ok(flagged(fnac, "Impression benign follicular nodule.", "Impression suspicious for malignancy."), "benign → suspicious flagged");
+  // Fluid: negative must never become positive.
+  assert.ok(flagged(fluidCytology, "Negative for malignancy.", "Positive for malignant cells."), "negative → positive flagged");
+  // A faithful report (same category kept) is NOT flagged for a category change.
+  assert.ok(!flagged(papSmear, "Interpretation LSIL.", "LSIL."), "unchanged category not flagged");
+});
+
+// (2) A missing impression / interpretation is a required, dictated-only section
+//     (the pipeline flags it "Not dictated"; see also test-db-rules for status).
+test("the impression / interpretation is required and dictated-only", () => {
+  assert.deepEqual(fnac.requireDictated, ["impression"]);
+  assert.deepEqual(fluidCytology.requireDictated, ["impression"]);
+  assert.deepEqual(papSmear.requireDictated, ["interpretation"]);
+});
+
+// (3) Mishearings are turned into suggestions (never applied automatically).
+test("cytology mishearings become suggestions (Pap categories, spellings)", () => {
+  const fix = (rt, text) => findMishearings(rt.commonMishearings, text).map((m) => m.suggested_text);
+  assert.ok(fix(papSmear, "N I L M").includes("NILM"), "N I L M → NILM");
+  assert.ok(fix(papSmear, "ascus seen").includes("ASC-US"), "ascus → ASC-US");
+  assert.ok(fix(papSmear, "L sil noted").includes("LSIL"), "L sil → LSIL");
+  assert.ok(fix(papSmear, "H sil noted").includes("HSIL"), "H sil → HSIL");
+  assert.ok(fix(papSmear, "koilo sites present").includes("koilocytes"), "koilo sites → koilocytes");
+  assert.ok(fix(fnac, "hurtle cells seen").includes("Hürthle cells"), "hurtle cells → Hürthle cells");
+  assert.ok(fix(fluidCytology, "meso thelial cells").includes("mesothelial"), "meso thelial → mesothelial");
+});
+
+// (4) A patient line (name / age / sex) is stripped before the AI, for cytology too.
+test("a patient line is stripped from a cytology dictation (no name reaches the AI)", () => {
+  for (const rt of [fnac, fluidCytology, papSmear]) {
+    const r = stripPatientLead("Meena, 45-year-old female. Smears show reactive cells. No atypical cells seen.");
+    void rt;
+    assert.ok(r.removed, "a patient line was found");
+    assert.ok(!/Meena/i.test(r.text), "the name is gone");
+    assert.match(r.text, /smears show reactive cells/i, "the findings stay");
+  }
+});
+
+/* ------------------------------------------------------------------ */
 console.log("formatSmearNumber");
 test("spoken 'PBF 361 slash 26' becomes 'PBF 361/26'", () => {
   assert.equal(formatSmearNumber("PBF 361 slash 26").number, "PBF 361/26");

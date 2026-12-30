@@ -57,6 +57,8 @@ export type ReportType = {
   name: string;
   /** Short label for the case list (e.g. "Histo", "Smear"). Defaults to name. */
   shortName?: string;
+  /** One-line subtitle under the name on the type-picker card (e.g. "Cervical cytology"). */
+  pickerSubtitle?: string;
   /** e.g. "histopathology report", used in the AI instructions. */
   reportNoun: string;
   sections: SectionDef[];
@@ -104,6 +106,13 @@ export type ReportType = {
   normalFill?: Record<string, string>;
   /** An optional section (e.g. "note") offered as a toggle, never filled by the pipeline. */
   optionalSections?: string[];
+  /**
+   * Sections that MUST be dictated (e.g. the impression / interpretation). When
+   * one of these receives no dictation, the pipeline emits it empty and flagged
+   * ("Not dictated") so the doctor sees it and can't approve the case blind. The
+   * tool never fills it in.
+   */
+  requireDictated?: string[];
   /**
    * Short negative findings ("No atypia.", "No evidence of malignancy.")
    * belong in `section` unless said under the `unlessUnder` heading.

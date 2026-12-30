@@ -83,7 +83,10 @@ export default async function SettingsPage() {
     return {
       id: rt.id,
       name: rt.name,
-      isSmear: rt.numberFormat === "smear",
+      // Only peripheral smear exposes the per-lab sample-number prefix / year
+      // form (one shared setting). The cytology types also use the smear number
+      // format, but their prefixes stay config-driven for now.
+      isSmear: rt.id === "peripheral_smear",
       sections: [...rt.sections]
         .sort((a, b) => a.order - b.order)
         .filter((s) => !optional.has(s.key))

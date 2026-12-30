@@ -5,7 +5,8 @@
 // Vercel). Used to capture phone/desktop screenshots of the report-type switch,
 // the confirm screen (chips + Fill normal smear) and a smear case.
 
-import NewCaseFlow, { ConfirmSheet, type Draft } from "../app/components/NewCaseFlow";
+import NewCaseFlow, { ConfirmSheet, TypePicker, type Draft } from "../app/components/NewCaseFlow";
+import { REPORT_TYPES } from "@/config/report-types";
 import CaseView, { type CaseSection } from "../app/components/CaseView";
 
 const TYPES = [
@@ -17,6 +18,12 @@ const TYPES = [
 // "What sample is this?" screen). Needs a fake microphone to reach the recorder.
 export function NewCasePreview() {
   return <NewCaseFlow labId="lab-test" biopsyPattern={null} reportTypes={TYPES} defaultType="peripheral_smear" onClose={() => {}} />;
+}
+
+// The type-picker cards: all five report types in a grid, one tap each.
+export function TypePickerPreview() {
+  const types = Object.values(REPORT_TYPES).map((rt) => ({ id: rt.id, name: rt.name, subtitle: rt.pickerSubtitle }));
+  return <TypePicker types={types} onPick={() => {}} onClose={() => {}} />;
 }
 
 const smearDraft: Draft = {

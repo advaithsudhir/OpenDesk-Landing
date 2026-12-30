@@ -42,10 +42,10 @@ export type Draft = {
   unassigned: Unassigned[];
 };
 
-export type PickerType = { id: string; name: string };
+export type PickerType = { id: string; name: string; subtitle?: string };
 
-function TypeIcon({ id }: { id: string }) {
-  const p = { width: 16, height: 16, viewBox: "0 0 24 24", "aria-hidden": true, fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, style: { flex: "none" } };
+function TypeIcon({ id, size = 16 }: { id: string; size?: number }) {
+  const p = { width: size, height: size, viewBox: "0 0 24 24", "aria-hidden": true, fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, style: { flex: "none" } };
   if (id === "peripheral_smear") {
     // Blood drop.
     return (
@@ -63,7 +63,71 @@ function TypeIcon({ id }: { id: string }) {
       </svg>
     );
   }
+  if (id === "fnac") {
+    // Syringe / fine needle.
+    return (
+      <svg {...p}>
+        <path d="M4 20l4-4M8.5 15.5l-1.5 1.5a1 1 0 0 1-1.4 0l-.1-.1a1 1 0 0 1 0-1.4L7 14M13 7l4 4M19.5 4.5l-7 7M15 3l6 6" />
+      </svg>
+    );
+  }
+  if (id === "fluid_cytology") {
+    // Test tube with fluid.
+    return (
+      <svg {...p}>
+        <path d="M9 3v13a3 3 0 0 0 6 0V3M8 3h8M9.5 11h5" />
+      </svg>
+    );
+  }
+  if (id === "pap_smear") {
+    // Microscope slide.
+    return (
+      <svg {...p}>
+        <rect x="6" y="3.5" width="8" height="17" rx="1.5" transform="rotate(12 10 12)" />
+        <circle cx="11.2" cy="8" r="1.6" />
+      </svg>
+    );
+  }
   return null;
+}
+
+/** Full-screen grid of report-type cards; one tap chooses the type and starts recording. */
+export function TypePicker({ types, onPick, onClose }: { types: PickerType[]; onPick: (id: string) => void; onClose: () => void }) {
+  return (
+    <Sheet
+      title="New case"
+      full
+      onEscape={onClose}
+      left={
+        <button type="button" className={styles.textButton} onClick={onClose}>
+          Cancel
+        </button>
+      }
+    >
+      <p className={styles.groupLabel} style={{ marginTop: 4 }}>
+        What are you reporting?
+      </p>
+      <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", marginTop: 8 }}>
+        {types.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            className={styles.row}
+            style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 8, textAlign: "left", padding: 16, minHeight: 96 }}
+            onClick={() => onPick(t.id)}
+          >
+            <TypeIcon id={t.id} size={24} />
+            <span style={{ fontWeight: 600 }}>{t.name}</span>
+            {t.subtitle && (
+              <span className={styles.rowSub} style={{ whiteSpace: "normal" }}>
+                {t.subtitle}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+    </Sheet>
+  );
 }
 
 export function TypeSwitch({ types, value, onChange }: { types: PickerType[]; value: string; onChange: (id: string) => void }) {
@@ -97,6 +161,7 @@ export default function NewCaseFlow({
   holdKeyName,
   stopSignal,
   onTooShort,
+  pickFirst,
 }: {
   labId: string;
   biopsyPattern: string | null;
@@ -111,10 +176,14 @@ export default function NewCaseFlow({
   holdKeyName?: string | null;
   stopSignal?: number;
   onTooShort?: () => void;
+  /** Show the type-picker cards first (tap one to start). Skipped for hold-to-talk and single-type labs. */
+  pickFirst?: boolean;
 }) {
   const router = useRouter();
   const types = reportTypes && reportTypes.length ? reportTypes : [{ id: "histopathology", name: "Histopathology" }];
-  const [stage, setStage] = useState<"recording" | "processing" | "confirm">("recording");
+  const [stage, setStage] = useState<"pick" | "recording" | "processing" | "confirm">(
+    pickFirst && types.length >= 2 ? "pick" : "recording"
+  );
   const [chosenType, setChosenType] = useState<string>(
     defaultType && types.some((t) => t.id === defaultType) ? defaultType : types[0].id
   );
@@ -249,6 +318,18 @@ export default function NewCaseFlow({
           if (summary.inFlight > 0 && !window.confirm(`Still sending ${summary.inFlight} recording${summary.inFlight === 1 ? "" : "s"}. Leave anyway? They won't finish.`)) return;
           onClose();
         }}
+      />
+    );
+  }
+  if (stage === "pick") {
+    return (
+      <TypePicker
+        types={types}
+        onPick={(id) => {
+          setChosenType(id);
+          setStage("recording");
+        }}
+        onClose={onClose}
       />
     );
   }
