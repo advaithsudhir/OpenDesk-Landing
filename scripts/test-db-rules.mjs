@@ -606,5 +606,20 @@ await test("the same number can exist once per report type, and existing histopa
   await db.exec(`delete from public.cases where id in ('${smear}', 'bbbbbbbb-0000-0000-0000-0000000000f1')`);
 });
 
+console.log("Speed: the case list returns counts, not section text");
+await test("list_cases gives a member per-case counts (no text), and an outsider nothing", async () => {
+  const rows = await as(id.docA, "select * from public.list_cases($1)", [id.labA]);
+  assert.ok(rows.length >= 1, "the member sees their lab's cases");
+  const row = rows.find((r) => r.id === id.caseA);
+  assert.ok(row, "caseA is in the list");
+  assert.ok(row.total >= 1 && row.filled >= 1, "filled / total counts are computed");
+  assert.equal(typeof row.to_review, "number", "to_review is a count");
+  // The whole result carries no report text (the seed set every section to 'Made-up text.').
+  assert.doesNotMatch(JSON.stringify(rows), /Made-up text/, "list_cases returns counts, never section text");
+  assert.ok(!("text" in row) && !("raw_transcript" in row), "no text columns are returned");
+  // RLS still applies: a doctor from another lab gets none of Lab A's cases.
+  assert.equal((await as(id.docB, "select * from public.list_cases($1)", [id.labA])).length, 0, "an outsider sees nothing");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;
