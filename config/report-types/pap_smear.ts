@@ -37,7 +37,6 @@ export const papSmear: ReportType = {
   name: "Pap smear",
   shortName: "Pap",
   pickerSubtitle: "Cervical cytology (Bethesda)",
-  optIn: true, // preview: shown only to labs that switch it on
 
   reportNoun: "cervical (Pap) smear report",
 

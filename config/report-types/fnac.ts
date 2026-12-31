@@ -19,7 +19,6 @@ export const fnac: ReportType = {
   name: "FNAC",
   shortName: "FNAC",
   pickerSubtitle: "Fine needle aspiration",
-  optIn: true, // preview: shown only to labs that switch it on
 
   reportNoun: "fine needle aspiration cytology report",
 

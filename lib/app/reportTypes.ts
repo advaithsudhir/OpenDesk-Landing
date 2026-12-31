@@ -14,9 +14,9 @@ export function enabledReportTypes(typeSettings: Record<string, Record<string, u
  * ones removed, ordered by how many cases the lab has of each (most first),
  * ties keeping the built-in order. Always returns at least one type.
  *
- * Opt-in types (rt.optIn, e.g. the cytology types while in preview) are shown
- * ONLY to a lab that has switched them on (type_settings) or already has cases
- * of them — so a new type is invisible to every other lab until it's enabled.
+ * Opt-in types (rt.optIn, e.g. fluid cytology while awaiting real samples) are
+ * shown ONLY to a lab that has switched them on (type_settings) or already has
+ * cases of them — so a new type is invisible to every other lab until enabled.
  */
 export function visibleReportTypes(
   hidden: string[] | undefined,

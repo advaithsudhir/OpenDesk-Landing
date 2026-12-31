@@ -1666,17 +1666,18 @@ test("a patient line is stripped from a cytology dictation (no name reaches the 
   }
 });
 
-test("cytology types are opt-in: hidden by default, shown when switched on or already used", () => {
+test("FNAC and Pap are standard (shown to every lab); only fluid cytology is opt-in", () => {
   const ids = (list) => list.map((t) => t.id);
-  // A normal lab: only the shipped types; no cytology.
+  // A normal lab, nothing switched on: the shipped types plus FNAC and Pap, but not fluid.
   const off = ids(visibleReportTypes([], []));
-  assert.ok(off.includes("histopathology") && off.includes("peripheral_smear"), "shipped types show");
-  for (const id of ["fnac", "fluid_cytology", "pap_smear"]) assert.ok(!off.includes(id), `${id} hidden by default`);
-  // Switched on for this lab via type_settings: only the ones enabled appear.
-  const on = ids(visibleReportTypes([], [], { fnac: { enabled: true }, pap_smear: { enabled: true } }));
-  assert.ok(on.includes("fnac") && on.includes("pap_smear"), "enabled types show");
-  assert.ok(!on.includes("fluid_cytology"), "a type not switched on stays hidden");
-  // A lab that already has cases of a type keeps seeing it.
+  for (const id of ["histopathology", "peripheral_smear", "fnac", "pap_smear"]) {
+    assert.ok(off.includes(id), `${id} is shown to every lab by default`);
+  }
+  assert.ok(!off.includes("fluid_cytology"), "fluid cytology stays hidden until switched on");
+  // Switching fluid on via type_settings reveals it.
+  const on = ids(visibleReportTypes([], [], { fluid_cytology: { enabled: true } }));
+  assert.ok(on.includes("fluid_cytology"), "fluid cytology shows once switched on");
+  // A lab that already has fluid cases keeps seeing it.
   assert.ok(ids(visibleReportTypes([], ["fluid_cytology"])).includes("fluid_cytology"), "existing cases keep the type visible");
 });
 
