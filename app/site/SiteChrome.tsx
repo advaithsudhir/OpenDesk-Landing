@@ -56,11 +56,13 @@ export function SiteFooter() {
           <div className={styles.footerCol}>
             <span className={styles.footerHead}>Contact</span>
             <a href={`mailto:${SITE.contactEmail}`}>{SITE.contactEmail}</a>
-            <address className={styles.footerAddress}>
-              {SITE.addressLines.map((line) => (
-                <span key={line}>{line}</span>
-              ))}
-            </address>
+            {SITE.addressLines.length > 0 && (
+              <address className={styles.footerAddress}>
+                {SITE.addressLines.map((line) => (
+                  <span key={line}>{line}</span>
+                ))}
+              </address>
+            )}
           </div>
           <div className={styles.footerCol}>
             <span className={styles.footerHead}>More</span>

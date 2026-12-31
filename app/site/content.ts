@@ -6,35 +6,34 @@
 export const SITE = {
   // --- Footer / contact (EDIT) ---
   contactEmail: "hello@getopendesk.com", // EDIT: real contact email
-  addressLines: [
-    "OpenDesk", // EDIT
-    "Trivandrum, Kerala, India", // EDIT: street / building line
-  ],
+  // Address hidden until real lines are supplied — leave empty to hide it.
+  addressLines: [] as string[], // EDIT: add the address lines to show them
 
   // --- Proof bar under the hero ---
   proof: {
     tagline: "Used daily at DAD Lab, Trivandrum",
-    // 2–3 short stats (EDIT the numbers).
+    // Short claims that need no numbers. Replace with real figures when ready.
     stats: [
-      { value: "1,000+", label: "cases reported" }, // EDIT
-      { value: "4 min", label: "from last word to signed report" }, // EDIT
-      { value: "0", label: "typists needed" }, // EDIT
+      "Used daily at DAD Lab",
+      "Same-day reports",
+      "Histopathology, cytology and smears",
     ],
-    // A short doctor quote (EDIT).
+    // A short doctor quote. Leave `text` empty to hide the quote until the
+    // doctor's approved words are in; the attribution is kept ready.
     quote: {
-      text: "OpenDesk lets me report straight from the microscope. The draft is ready by the time I finish speaking.", // EDIT
-      name: "Dr. [Name]", // EDIT
-      role: "Pathologist, DAD Lab", // EDIT
+      text: "", // EDIT: Dr Ragi's approved words
+      name: "Dr Ragi", // EDIT
+      role: "Pathologist, DAD Lab, Trivandrum", // EDIT
     },
   },
 
-  // --- Problem: before / after comparison (EDIT the "typist" and "openDesk" values) ---
+  // --- Problem: before / after comparison (words only, no invented numbers) ---
   problem: {
     rows: [
-      { label: "Turnaround per report", typist: "1–2 days", openDesk: "Same session" }, // EDIT
-      { label: "Monthly typing cost", typist: "A full salary", openDesk: "No typist" }, // EDIT
-      { label: "When staff are away", typist: "Reports pile up", openDesk: "Nothing waits" }, // EDIT
-      { label: "Misheard terms & numbers", typist: "Caught by hand", openDesk: "Flagged to check" }, // EDIT
+      { label: "Turnaround per report", typist: "Ready the next day", openDesk: "Ready the same session" },
+      { label: "Typing", typist: "A typist retypes every report", openDesk: "No typist needed" },
+      { label: "When staff are away", typist: "Reports pile up", openDesk: "Nothing waits" },
+      { label: "Misheard terms & numbers", typist: "Caught by hand", openDesk: "Flagged to check" },
     ],
   },
 };

@@ -93,20 +93,21 @@ export default function HomePage() {
             <p className={styles.proofTag}>{SITE.proof.tagline}</p>
             <div className={styles.proofStatRow}>
               {SITE.proof.stats.map((s) => (
-                <div key={s.label} className={styles.proofStat}>
-                  <span className={styles.proofNum}>{s.value}</span>
-                  <span className={styles.proofLabel}>{s.label}</span>
+                <div key={s} className={styles.proofStat}>
+                  <span className={styles.proofClaim}>{s}</span>
                 </div>
               ))}
             </div>
           </div>
-          <figure className={styles.proofQuote}>
-            <blockquote>“{SITE.proof.quote.text}”</blockquote>
-            <figcaption>
-              <strong>{SITE.proof.quote.name}</strong>
-              <span>{SITE.proof.quote.role}</span>
-            </figcaption>
-          </figure>
+          {SITE.proof.quote.text ? (
+            <figure className={styles.proofQuote}>
+              <blockquote>“{SITE.proof.quote.text}”</blockquote>
+              <figcaption>
+                <strong>{SITE.proof.quote.name}</strong>
+                <span>{SITE.proof.quote.role}</span>
+              </figcaption>
+            </figure>
+          ) : null}
         </div>
       </section>
 

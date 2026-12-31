@@ -1208,6 +1208,16 @@
   max-width: 18ch;
 }
 
+/* A number-free proof claim ("Used daily at DAD Lab"). */
+.proofClaim {
+  color: var(--navy);
+  font-family: var(--serif);
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 1.25;
+  max-width: 16ch;
+}
+
 .proofQuote {
   margin: 0;
   padding-left: 20px;
