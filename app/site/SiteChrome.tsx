@@ -1,5 +1,6 @@
 import Link from "next/link";
 import BrandLogo from "./BrandLogo";
+import { SITE } from "./content";
 import styles from "./site.module.css";
 
 export function Logo() {
@@ -44,18 +45,33 @@ export function SiteHeader({ minimal = false }: { minimal?: boolean }) {
 export function SiteFooter() {
   return (
     <footer className={styles.footer}>
-      <div className={`${styles.container} ${styles.footerInner}`}>
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 16 }}>
+      <div className={`${styles.container} ${styles.footerTop}`}>
+        <div className={styles.footerBrand}>
           <Link href="/" aria-label="OpenDesk home" style={{ lineHeight: 0 }}>
             <BrandLogo tone="white" height={28} />
           </Link>
-          <span>© {new Date().getFullYear()} OpenDesk</span>
-        </span>
-        <nav className={styles.footerLinks} aria-label="Footer">
-          <Link href="/privacy">Privacy</Link>
-          <Link href="/#contact">Contact</Link>
-          <Link href="/login">Log in</Link>
-        </nav>
+          <p className={styles.footerMade}>Made in Trivandrum.</p>
+        </div>
+        <div className={styles.footerCols}>
+          <div className={styles.footerCol}>
+            <span className={styles.footerHead}>Contact</span>
+            <a href={`mailto:${SITE.contactEmail}`}>{SITE.contactEmail}</a>
+            <address className={styles.footerAddress}>
+              {SITE.addressLines.map((line) => (
+                <span key={line}>{line}</span>
+              ))}
+            </address>
+          </div>
+          <div className={styles.footerCol}>
+            <span className={styles.footerHead}>More</span>
+            <Link href="/privacy">Privacy</Link>
+            <Link href="/#contact">Book a demo</Link>
+            <Link href="/login">Log in</Link>
+          </div>
+        </div>
+      </div>
+      <div className={`${styles.container} ${styles.footerBottom}`}>
+        <span>© {new Date().getFullYear()} OpenDesk</span>
       </div>
     </footer>
   );
