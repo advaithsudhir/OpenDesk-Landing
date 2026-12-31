@@ -73,11 +73,31 @@ test("every section has headings and meaning clues; groups cover every section o
 });
 test("the database seed (migrations) matches the config", () => {
   const dir = fileURLToPath(new URL("../supabase/migrations/", import.meta.url));
-  const sql = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort().map((f) => readFileSync(dir + f, "utf8")).join("\n");
-  const seeded = [...sql.matchAll(/\('(\w+)', '(\w+)', '([^']+)', (\d+)\)/g)].map((m) => ({ type: m[1], key: m[2], label: m[3], order: Number(m[4]) }));
+  const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
+  const texts = files.map((f) => readFileSync(dir + f, "utf8"));
+  // Simulate report_type_sections across every migration, the way the database
+  // ends up: inserts (first write wins, matching "on conflict do nothing"),
+  // then position / label updates, then deletes. A later migration can replace
+  // an earlier one's placeholder rows (see 20270103000000_cytology_real_sections).
+  const map = new Map(); // "type|key" -> { type, key, label, order }
+  for (const sql of texts) {
+    for (const m of sql.matchAll(/\('(\w+)', '(\w+)', '([^']+)', (\d+)\)/g)) {
+      const k = `${m[1]}|${m[2]}`;
+      if (!map.has(k)) map.set(k, { type: m[1], key: m[2], label: m[3], order: Number(m[4]) });
+    }
+  }
+  const all = texts.join("\n");
+  for (const m of all.matchAll(/update public\.report_type_sections set position = (\d+)(?:, label = '([^']+)')? where report_type = '(\w+)' and section_key = '(\w+)'/g)) {
+    const e = map.get(`${m[3]}|${m[4]}`);
+    if (e) { e.order = Number(m[1]); if (m[2]) e.label = m[2]; }
+  }
+  for (const m of all.matchAll(/delete from public\.report_type_sections where report_type = '(\w+)' and section_key in \(([^)]+)\)/g)) {
+    for (const key of m[2].split(",").map((s) => s.trim().replace(/^'|'$/g, ""))) map.delete(`${m[1]}|${key}`);
+  }
+  const byOrder = (a, b) => a.order - b.order;
   for (const rt of Object.values(REPORT_TYPES)) {
-    const fromDb = seeded.filter((r) => r.type === rt.id).map(({ key, label, order }) => ({ key, label, order }));
-    const fromConfig = rt.sections.map(({ key, label, order }) => ({ key, label, order }));
+    const fromDb = [...map.values()].filter((r) => r.type === rt.id).map(({ key, label, order }) => ({ key, label, order })).sort(byOrder);
+    const fromConfig = rt.sections.map(({ key, label, order }) => ({ key, label, order })).sort(byOrder);
     assert.deepEqual(fromDb, fromConfig, `report type ${rt.id}`);
   }
 });
@@ -1574,7 +1594,7 @@ test("FNAC and Pap match the lab's real section layout", () => {
   assert.deepEqual(sectionKeys(fnac), ["specimen", "microscopy", "diagnosis"]);
   assert.equal(fnac.numberLabel, "FNAC No.");
   assert.equal(fnac.numberPrefix, "FN");
-  assert.deepEqual(sectionKeys(papSmear), ["clinical_details", "specimen", "microscopy", "diagnosis"]);
+  assert.deepEqual(sectionKeys(papSmear), ["clinical_details", "nature_of_specimen", "microscopy", "diagnosis"]);
   assert.equal(papSmear.numberLabel, "Cytology No.");
   assert.equal(papSmear.numberPrefix, "C");
   // FNAC keeps the doctor's own terminology (FLUS, TBSRTC) — guarded, never changed.
@@ -1587,8 +1607,8 @@ test("FNAC has no one-tap normal (sentence templates instead); fluid and Pap do"
   assert.ok((fnac.standardPhrases ?? []).length > 0, "FNAC offers sentence templates instead");
   assert.deepEqual(Object.keys(fluidCytology.normalFill).sort(), ["impression", "microscopy"]);
   assert.match(fluidCytology.normalFill.impression, /negative for malignancy/i);
-  assert.deepEqual(Object.keys(papSmear.normalFill).sort(), ["diagnosis", "microscopy", "specimen"]);
-  assert.equal(papSmear.normalFill.specimen, "Cervical smear.");
+  assert.deepEqual(Object.keys(papSmear.normalFill).sort(), ["diagnosis", "microscopy", "nature_of_specimen"]);
+  assert.equal(papSmear.normalFill.nature_of_specimen, "Cervical smear.");
   assert.match(papSmear.normalFill.microscopy, /predominantly sheets as well as scattered superficial and intermediate/);
   // The Pap diagnosis fill always ends with the Bethesda 2014 footer line.
   const papDiag = papSmear.normalFill.diagnosis.split("\n");

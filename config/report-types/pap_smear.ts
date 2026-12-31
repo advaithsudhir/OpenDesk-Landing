@@ -23,7 +23,7 @@ const NORMAL = {
 };
 
 const STANDARD_PHRASES: StandardPhrase[] = [
-  { text: NORMAL.specimen, section: "specimen" },
+  { text: NORMAL.specimen, section: "nature_of_specimen" },
   { text: NORMAL.microscopy, section: "microscopy" },
   // Standard extra Diagnosis lines — offered as suggestions only, never added
   // on their own. "(The Bethesda system 2014)" is kept as the last line.
@@ -43,12 +43,12 @@ export const papSmear: ReportType = {
 
   sections: [
     { key: "clinical_details", label: "Clinical details", order: 1 },
-    { key: "specimen", label: "Nature of specimen", order: 2 },
+    { key: "nature_of_specimen", label: "Nature of specimen", order: 2 },
     { key: "microscopy", label: "Microscopy", order: 3 },
     { key: "diagnosis", label: "Diagnosis", order: 4, bold: true },
   ],
 
-  groups: [{ title: "Pap smear", keys: ["clinical_details", "specimen", "microscopy", "diagnosis"] }],
+  groups: [{ title: "Pap smear", keys: ["clinical_details", "nature_of_specimen", "microscopy", "diagnosis"] }],
 
   headings: {
     clinical_details: {
@@ -56,7 +56,7 @@ export const papSmear: ReportType = {
       startOnly: ["history"],
       sentence: [],
     },
-    specimen: {
+    nature_of_specimen: {
       strong: ["nature of specimen", "specimen"],
       startOnly: ["conventional", "liquid-based", "liquid based", "cervical smear"],
       sentence: [],
@@ -75,7 +75,7 @@ export const papSmear: ReportType = {
 
   meaningClues: {
     clinical_details: ["known case of", "presenting with", "clinical history", "parity", "menstrual"],
-    specimen: ["cervical smear", "conventional smear", "liquid-based", "pap smear received"],
+    nature_of_specimen: ["cervical smear", "conventional smear", "liquid-based", "pap smear received"],
     microscopy: ["squamous cells", "superficial and intermediate squamous cells", "parabasal cells", "koilocytes", "metaplastic cells", "endocervical cells", "reactive cellular changes", "reactive changes", "mild nucleomegaly", "dense cytoplasmic eosinophilia", "vacuolations", "neutrophilic infiltrate", "admixed with blood", "atrophy", "smear shows"],
     diagnosis: ["satisfactory for evaluation", "transformation zone component", "negative for intraepithelial lesion", "NILM", "ASC-US", "ASC-H", "LSIL", "HSIL", "AGC", "AIS", "the bethesda system"],
   },
@@ -90,7 +90,7 @@ export const papSmear: ReportType = {
   sttContext: "Cervical (Pap) smear report dictation, Bethesda 2014, gynaecological cytology, Indian English.",
   sttSectionContext: {
     clinical_details: "Pap smear clinical details and history, Indian English.",
-    specimen: "Pap smear nature of specimen (cervical smear, conventional or liquid-based), Indian English.",
+    nature_of_specimen: "Pap smear nature of specimen (cervical smear, conventional or liquid-based), Indian English.",
     microscopy: "Pap smear microscopy: superficial, intermediate and parabasal squamous cells, endocervical cells, reactive changes, koilocytes, Indian English.",
     diagnosis: "Pap smear diagnosis, Bethesda 2014 category (NILM, ASC-US, ASC-H, LSIL, HSIL, AGC, AIS) kept as dictated, Indian English.",
   },
@@ -107,6 +107,6 @@ export const papSmear: ReportType = {
   cleanerReference: papReference(),
   safetyTerms: papSafetyTerms(),
   standardPhrases: STANDARD_PHRASES,
-  normalFill: { specimen: NORMAL.specimen, microscopy: NORMAL.microscopy, diagnosis: NORMAL.diagnosis },
+  normalFill: { nature_of_specimen: NORMAL.specimen, microscopy: NORMAL.microscopy, diagnosis: NORMAL.diagnosis },
   requireDictated: ["diagnosis"],
 };
