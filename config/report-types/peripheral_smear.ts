@@ -30,6 +30,7 @@ export const peripheralSmear: ReportType = {
   id: "peripheral_smear",
   name: "Peripheral smear",
   shortName: "Smear",
+  pickerSubtitle: "Blood smear (PBF)",
   reportNoun: "peripheral blood smear report",
 
   sections: [

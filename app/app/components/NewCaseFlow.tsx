@@ -55,11 +55,15 @@ function TypeIcon({ id, size = 16 }: { id: string; size?: number }) {
     );
   }
   if (id === "histopathology") {
-    // Tissue cassette.
+    // Microscope.
     return (
       <svg {...p}>
-        <rect x="3.5" y="6.5" width="17" height="11" rx="1.5" />
-        <path d="M3.5 10.5h17M8 10.5v7M12 10.5v7M16 10.5v7" />
+        <path d="M6 18h8" />
+        <path d="M3 21h18" />
+        <path d="M14 21a7 7 0 1 0 0-14h-1" />
+        <path d="M9 14h2" />
+        <path d="M9 12a2 2 0 0 1-2-2V6h4v4a2 2 0 0 1-2 2Z" />
+        <path d="M12 6V3a1 1 0 0 0-1-1H9a1 1 0 0 0-1 1v3" />
       </svg>
     );
   }
@@ -91,12 +95,22 @@ function TypeIcon({ id, size = 16 }: { id: string; size?: number }) {
   return null;
 }
 
-/** Full-screen grid of report-type cards; one tap chooses the type and starts recording. */
-export function TypePicker({ types, onPick, onClose }: { types: PickerType[]; onPick: (id: string) => void; onClose: () => void }) {
+/** Grid of report-type cards; one tap chooses the type and starts recording. */
+export function TypePicker({
+  types,
+  onPick,
+  onClose,
+  lastUsed,
+}: {
+  types: PickerType[];
+  onPick: (id: string) => void;
+  onClose: () => void;
+  /** The lab's last-used type, tagged "Last used" on its card. */
+  lastUsed?: string | null;
+}) {
   return (
     <Sheet
       title="New case"
-      full
       onEscape={onClose}
       left={
         <button type="button" className={styles.textButton} onClick={onClose}>
@@ -104,25 +118,16 @@ export function TypePicker({ types, onPick, onClose }: { types: PickerType[]; on
         </button>
       }
     >
-      <p className={styles.groupLabel} style={{ marginTop: 4 }}>
-        What are you reporting?
-      </p>
-      <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", marginTop: 8 }}>
+      <p className={styles.typeQuestion}>What are you reporting?</p>
+      <div className={styles.typeGrid}>
         {types.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            className={styles.row}
-            style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 8, textAlign: "left", padding: 16, minHeight: 96 }}
-            onClick={() => onPick(t.id)}
-          >
-            <TypeIcon id={t.id} size={24} />
-            <span style={{ fontWeight: 600 }}>{t.name}</span>
-            {t.subtitle && (
-              <span className={styles.rowSub} style={{ whiteSpace: "normal" }}>
-                {t.subtitle}
-              </span>
-            )}
+          <button key={t.id} type="button" className={styles.typeCard} onClick={() => onPick(t.id)}>
+            {lastUsed === t.id && <span className={styles.typeCardTag}>Last used</span>}
+            <span className={styles.typeCardIcon}>
+              <TypeIcon id={t.id} size={32} />
+            </span>
+            <span className={styles.typeCardTitle}>{t.name}</span>
+            {t.subtitle && <span className={styles.typeCardSub}>{t.subtitle}</span>}
           </button>
         ))}
       </div>
@@ -325,6 +330,7 @@ export default function NewCaseFlow({
     return (
       <TypePicker
         types={types}
+        lastUsed={defaultType}
         onPick={(id) => {
           setChosenType(id);
           setStage("recording");

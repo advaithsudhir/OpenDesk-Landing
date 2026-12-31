@@ -15,6 +15,7 @@ export const histopathology: ReportType = {
   id: "histopathology",
   name: "Histopathology",
   shortName: "Histo",
+  pickerSubtitle: "Biopsy / tissue",
   reportNoun: "histopathology report",
 
   sections: [

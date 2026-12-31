@@ -23,7 +23,7 @@ export function NewCasePreview() {
 // The type-picker cards: all five report types in a grid, one tap each.
 export function TypePickerPreview() {
   const types = Object.values(REPORT_TYPES).map((rt) => ({ id: rt.id, name: rt.name, subtitle: rt.pickerSubtitle }));
-  return <TypePicker types={types} onPick={() => {}} onClose={() => {}} />;
+  return <TypePicker types={types} lastUsed="peripheral_smear" onPick={() => {}} onClose={() => {}} />;
 }
 
 const smearDraft: Draft = {

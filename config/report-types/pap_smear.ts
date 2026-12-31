@@ -36,7 +36,7 @@ export const papSmear: ReportType = {
   id: "pap_smear",
   name: "Pap smear",
   shortName: "Pap",
-  pickerSubtitle: "Cervical cytology (Bethesda)",
+  pickerSubtitle: "Cervical cytology",
 
   reportNoun: "cervical (Pap) smear report",
 
