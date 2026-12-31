@@ -3,9 +3,9 @@ import { inter, serif } from "./fonts/fonts";
 import "./globals.css";
 
 const siteUrl = "https://getopendesk.com";
-const title = "OpenDesk — Voice reporting for histopathology labs";
+const title = "OpenDesk — Voice reporting for pathology labs";
 const description =
-  "Pathologists dictate grossing and microscopy by voice. OpenDesk turns it into a structured histopathology report for the doctor to review, approve and send.";
+  "Pathologists dictate histopathology, FNAC, Pap smears and peripheral smears by voice. OpenDesk turns it into a structured report for the doctor to review, approve and send.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),

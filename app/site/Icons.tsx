@@ -55,3 +55,20 @@ export const CheckIcon = () => (
     <path d="m8 12.5 2.8 2.8L16 10" />
   </svg>
 );
+export const BoltIcon = () => (
+  <svg {...base}>
+    <path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z" />
+  </svg>
+);
+export const CopyIcon = () => (
+  <svg {...base}>
+    <rect x="9" y="9" width="12" height="12" rx="2" />
+    <path d="M5 15V5a2 2 0 0 1 2-2h8" />
+  </svg>
+);
+export const TrendIcon = () => (
+  <svg {...base}>
+    <path d="M3 17 9 11l4 4 8-8" />
+    <path d="M15 7h6v6" />
+  </svg>
+);

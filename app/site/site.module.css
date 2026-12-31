@@ -277,6 +277,50 @@
   color: var(--muted);
 }
 
+.sectionNote {
+  margin: 24px 0 0;
+  color: var(--muted);
+  font-size: 15px;
+}
+
+/* ---------- Case mockup tabs ---------- */
+
+.mockTabs {
+  display: flex;
+  gap: 6px;
+  justify-content: center;
+  margin: 0 auto 14px;
+  padding: 4px;
+  max-width: 440px;
+  background: var(--accent-soft);
+  border-radius: 999px;
+}
+
+.mockTab {
+  flex: 1;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.mockTab:hover {
+  color: var(--accent);
+}
+
+.mockTabActive,
+.mockTabActive:hover {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: 0 1px 2px rgba(19, 41, 75, 0.12);
+}
+
 /* ---------- Sections ---------- */
 
 .band {

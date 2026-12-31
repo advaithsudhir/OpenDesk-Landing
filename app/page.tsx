@@ -2,20 +2,20 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import CaseMockup from "./site/CaseMockup";
 import DemoForm from "./site/DemoForm";
-import { CheckIcon, DevicesIcon, LayersIcon, LearnIcon, MicIcon, TemplateIcon, UndoIcon } from "./site/Icons";
+import { BoltIcon, CheckIcon, CopyIcon, DevicesIcon, LayersIcon, LearnIcon, MicIcon, TemplateIcon, TrendIcon, UndoIcon } from "./site/Icons";
 import { SitePage } from "./site/SiteChrome";
 import styles from "./site/site.module.css";
 
 export const metadata: Metadata = {
-  title: "OpenDesk — Voice reporting for histopathology labs",
+  title: "OpenDesk — Voice reporting for pathology labs",
   description:
-    "Pathologists dictate grossing and microscopy by voice. OpenDesk turns it into a structured histopathology report for the doctor to review, approve and send.",
+    "Pathologists dictate histopathology, FNAC, Pap smears and peripheral smears by voice. OpenDesk turns it into a structured report for the doctor to review, approve and send.",
   alternates: { canonical: "/" },
 };
 
 const STEPS = [
   {
-    title: "Dictate at the grossing bench",
+    title: "Dictate at the bench or the microscope",
     text: "Speak naturally on a phone or computer: clinical details, specimen, gross description. Add microscopy and the diagnosis days later on the same case.",
   },
   {
@@ -29,6 +29,25 @@ const STEPS = [
   {
     title: "Approve and email",
     text: "When every section is ready, the doctor approves and the report is emailed to your lab, formatted and in order.",
+  },
+];
+
+const REPORTS = [
+  {
+    title: "Histopathology",
+    text: "Grossing and microscopy in one case, even on different days.",
+  },
+  {
+    title: "FNAC",
+    text: "Thyroid, lymph node, breast and more; category lines like TBSRTC are kept exactly as you say them.",
+  },
+  {
+    title: "Pap smear",
+    text: "Bethesda 2014 format, with one-tap “Fill normal”.",
+  },
+  {
+    title: "Peripheral smear",
+    text: "Standard wording, with one-tap “Fill normal”.",
   },
 ];
 
@@ -63,13 +82,32 @@ const FEATURES = [
     title: "Grossing and microscopy, days apart",
     text: "A case stays open between stages. Later dictation goes into microscopy and diagnosis without touching the gross.",
   },
+  {
+    icon: <BoltIcon />,
+    title: "Rapid-fire",
+    text: "Read out case after case; each one processes in the background.",
+  },
+  {
+    icon: <CopyIcon />,
+    title: "Works with your lab software",
+    text: "Copy the finished report in one tap.",
+  },
+  {
+    icon: <TrendIcon />,
+    title: "Gets better as you use it",
+    text: "Learns your lab's wording from your edits.",
+  },
 ];
 
 const SAFETY = [
   { title: "Audio is never stored", text: "Recordings are held in memory only while they are transcribed, then discarded." },
   {
     title: "No patient names",
-    text: "OpenDesk works from the biopsy number alone. There is no place for patient details, and only report text goes to the AI.",
+    text: "OpenDesk works from the case number alone. There is no place for patient details, and only report text goes to the AI.",
+  },
+  {
+    title: "The AI never diagnoses",
+    text: "OpenDesk never chooses or changes a diagnosis or category; it only places what the doctor said.",
   },
   { title: "The doctor approves every report", text: "Nothing is emailed until a doctor has reviewed and approved it." },
   {
@@ -87,13 +125,13 @@ export default function HomePage() {
       <section className={styles.hero} aria-labelledby="hero-title">
         <div className={`${styles.container} ${styles.heroGrid}`}>
           <div>
-            <p className={styles.eyebrow}>Voice reporting for histopathology</p>
+            <p className={styles.eyebrow}>Voice reporting for pathology labs</p>
             <h1 id="hero-title" className={styles.h1}>
-              Histopathology reports, dictated — not typed.
+              Pathology reports, dictated — not typed.
             </h1>
             <p className={styles.lead}>
-              Pathologists dictate grossing and microscopy by voice. OpenDesk turns it into a structured report for the doctor
-              to review and send.
+              Histopathology, FNAC, Pap smears and peripheral smears. Dictate at the grossing bench or the microscope, and
+              OpenDesk turns it into a structured report for you to review and send.
             </p>
             <div className={styles.heroActions}>
               <Link href="#contact" className={`${styles.btn} ${styles.btnLarge}`}>
@@ -159,6 +197,27 @@ export default function HomePage() {
               </li>
             ))}
           </ol>
+        </div>
+      </section>
+
+      {/* What you can report */}
+      <section id="report-types" className={`${styles.band} ${styles.bandWhite}`} aria-labelledby="report-types-title">
+        <div className={styles.container}>
+          <div className={styles.sectionIntro}>
+            <p className={styles.eyebrow}>What you can report</p>
+            <h2 id="report-types-title" className={styles.h2}>
+              One way of working, across your lab&apos;s report types.
+            </h2>
+          </div>
+          <div className={styles.grid4}>
+            {REPORTS.map((r) => (
+              <div key={r.title} className={styles.card}>
+                <h3 className={styles.h3}>{r.title}</h3>
+                <p>{r.text}</p>
+              </div>
+            ))}
+          </div>
+          <p className={styles.sectionNote}>More coming: fluid cytology and bone marrow.</p>
         </div>
       </section>
 
