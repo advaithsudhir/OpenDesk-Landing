@@ -87,8 +87,9 @@ export type ReportType = {
 
   /** Label for the case number ("Biopsy number" / "P Smear No."). Default "Biopsy number". */
   numberLabel?: string;
-  /** How the case number is formatted; "smear" writes "PBF 361/26" with a lab year setting. */
-  numberFormat?: "smear";
+  /** How the case number is formatted; "smear" writes "PBF 361/26" with a lab
+   *  year setting, "cytology" writes "C26-582" (prefix, two-digit year, number). */
+  numberFormat?: "smear" | "cytology";
   /** Default letter prefix for a "smear" number (e.g. "PBF"); a lab can override it. A close mishearing (PB, PF, PBS, "P B F") is normalised to it. */
   numberPrefix?: string;
   /** Placeholder / example shown under the case-number field. */

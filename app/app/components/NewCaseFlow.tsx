@@ -490,8 +490,8 @@ export function ConfirmSheet({
 
   const trimmed = biopsyNo.trim();
   const matches = useMemo(() => {
-    // Smear numbers have their own format, not the lab's biopsy pattern.
-    if (rt.numberFormat === "smear" || !trimmed || !biopsyPattern) return null;
+    // Smear / cytology numbers have their own format, not the lab's biopsy pattern.
+    if (rt.numberFormat || !trimmed || !biopsyPattern) return null;
     try {
       return new RegExp(biopsyPattern).test(trimmed);
     } catch {

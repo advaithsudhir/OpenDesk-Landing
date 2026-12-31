@@ -606,29 +606,28 @@ await test("the same number can exist once per report type, and existing histopa
   await db.exec(`delete from public.cases where id in ('${smear}', 'bbbbbbbb-0000-0000-0000-0000000000f1')`);
 });
 
-console.log("Cytology: a missing impression keeps a case out of review and blocks it");
-await test("FNAC with no impression stays pending_micro and is blocked; adding it clears both", async () => {
+console.log("Cytology: a missing diagnosis keeps a case out of review and blocks it");
+await test("FNAC with no diagnosis stays pending_micro and is blocked; adding it clears both", async () => {
   const kase = "aaaaaaaa-0000-0000-0000-0000000000fc";
-  await db.exec(`insert into public.cases (id, lab_id, biopsy_no, report_type) values ('${kase}', '${id.labA}', 'FNAC 9/26', 'fnac')`);
+  await db.exec(`insert into public.cases (id, lab_id, biopsy_no, report_type) values ('${kase}', '${id.labA}', 'FN 9/26', 'fnac')`);
   const sec = (key, text) => ({
     section_key: key, expected_text: "", text, raw_transcript: text, check_source: text,
     suggestions: [], auto_changes: [], ai_flags: [], check_issues: [], needs_review: false,
   });
-  // Fill every FNAC section EXCEPT the impression.
+  // Fill every FNAC section EXCEPT the diagnosis.
   await as(id.docA, "select public.apply_dictation($1, $2::jsonb, '[]'::jsonb, null)", [kase, JSON.stringify([
-    sec("clinical_details", "Thyroid swelling."),
-    sec("site_specimen", "FNAC from the thyroid, two passes."),
+    sec("specimen", "FNAC thyroid nodule left lobe, two passes."),
     sec("microscopy", "Smears are adequately cellular with benign follicular cells and colloid."),
   ])]);
   const before = (await as(id.docA, "select status from public.cases where id = $1", [kase]))[0].status;
-  assert.equal(before, "pending_micro", "no impression → not ready to review");
+  assert.equal(before, "pending_micro", "no diagnosis → not ready to review");
   const blocker = (await as(id.docA, "select public.report_blockers($1) as b", [kase]))[0].b;
-  assert.match(blocker, /empty/i, "a case with no impression is blocked from approving/sending");
-  // Now dictate the impression.
+  assert.match(blocker, /empty/i, "a case with no diagnosis is blocked from approving/sending");
+  // Now dictate the diagnosis.
   await as(id.docA, "select public.apply_dictation($1, $2::jsonb, '[]'::jsonb, null)", [kase,
-    JSON.stringify([sec("impression", "Benign follicular nodule.")])]);
+    JSON.stringify([sec("diagnosis", "Suggestive of benign follicular nodule.")])]);
   const after = (await as(id.docA, "select status from public.cases where id = $1", [kase]))[0].status;
-  assert.equal(after, "to_review", "with the impression added, it's ready to review");
+  assert.equal(after, "to_review", "with the diagnosis added, it's ready to review");
   const cleared = (await as(id.docA, "select public.report_blockers($1) as b", [kase]))[0].b;
   assert.equal(cleared, null, "and the block is cleared");
   // No cleanup: deleting a case cascades to its section_history, which is a

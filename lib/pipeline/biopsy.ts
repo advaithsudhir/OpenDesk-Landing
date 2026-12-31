@@ -182,6 +182,48 @@ export function formatSmearNumber(
 }
 
 /**
+ * Formats a cytology number like "C26-582": a letter prefix, the two-digit
+ * year, a hyphen, then the running number. Accepts the spoken / typed forms
+ * "C 582" (the current year is filled in), "C 26 582", "C26-582" and
+ * "C 26-582", and always writes "C26-582". A missing prefix, a close
+ * mishearing of it, or a filled-in year sets `prefixNormalized` so the caller
+ * can show "Heard: …" and ask the doctor to confirm.
+ */
+export function formatCytologyNumber(
+  raw: string | null,
+  opts: { prefix?: string; year?: number } = {}
+): SmearNumber {
+  if (!raw || !raw.trim()) return { number: null, prefixNormalized: false };
+  const canon = ((opts.prefix ?? "C").replace(/[^A-Za-z]/g, "").toUpperCase()) || "C";
+  const fullYear = opts.year ?? new Date().getFullYear();
+  const yy = String(((fullYear % 100) + 100) % 100).padStart(2, "0");
+  const compact = spokenToId(raw.split(/\s+/)); // "C 26 582" / "C26-582" -> "C26582"
+  const m = compact.match(/^([A-Z]*)(\d+)$/);
+  if (!m) return { number: compact.replace(/\s+/g, " ").trim().toUpperCase(), prefixNormalized: false };
+  let prefix = m[1];
+  let inferred = false;
+  if (!prefix) {
+    prefix = canon;
+    inferred = true;
+  } else if (prefix !== canon && isClosePrefix(prefix, canon)) {
+    prefix = canon;
+    inferred = true;
+  }
+  const digits = m[2];
+  let year = yy;
+  let main = digits;
+  if (digits.length > 3) {
+    // A two-digit year is present up front ("26582" -> year 26, number 582).
+    year = digits.slice(0, 2);
+    main = digits.slice(2);
+  } else {
+    inferred = true; // only the running number was given -> current year filled
+  }
+  main = main.replace(/^0+(?=\d)/, "");
+  return { number: `${prefix}${year}-${main}`, prefixNormalized: inferred };
+}
+
+/**
  * Removes the first occurrence of a sequence of words from a text,
  * ignoring case and punctuation. Returns null if the words aren't there.
  */

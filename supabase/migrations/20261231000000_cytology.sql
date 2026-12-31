@@ -14,28 +14,25 @@
 -- Safe to re-run: every insert is guarded with "on conflict do nothing".
 
 -- review_sections: a case is "to_review" only once these sections have text;
--- until then it stays "pending_micro". The impression / interpretation is
--- included so a case with none can't be marked ready (see also requireDictated
--- in config, which flags it "Not dictated").
+-- until then it stays "pending_micro". The diagnosis / impression is included
+-- so a case with none can't be marked ready (see also requireDictated in
+-- config, which flags it "Not dictated").
 insert into public.report_types (id, name, review_sections) values
-  ('fnac', 'FNAC', array['microscopy', 'impression']),
+  ('fnac', 'FNAC', array['microscopy', 'diagnosis']),
   ('fluid_cytology', 'Fluid cytology', array['microscopy', 'impression']),
-  ('pap_smear', 'Pap smear', array['adequacy', 'microscopy', 'interpretation'])
+  ('pap_smear', 'Pap smear', array['microscopy', 'diagnosis'])
 on conflict (id) do nothing;
 
 insert into public.report_type_sections (report_type, section_key, label, position) values
-  ('fnac', 'clinical_details', 'Clinical details', 1),
-  ('fnac', 'site_specimen', 'Site / nature of specimen', 2),
-  ('fnac', 'microscopy', 'Microscopy', 3),
-  ('fnac', 'impression', 'Impression / diagnosis', 4),
+  ('fnac', 'specimen', 'Specimen', 1),
+  ('fnac', 'microscopy', 'Microscopy', 2),
+  ('fnac', 'diagnosis', 'Diagnosis', 3),
   ('fluid_cytology', 'clinical_details', 'Clinical details', 1),
   ('fluid_cytology', 'specimen', 'Specimen', 2),
   ('fluid_cytology', 'microscopy', 'Microscopy', 3),
   ('fluid_cytology', 'impression', 'Impression', 4),
-  ('pap_smear', 'specimen_type', 'Specimen type', 1),
-  ('pap_smear', 'adequacy', 'Specimen adequacy', 2),
+  ('pap_smear', 'clinical_details', 'Clinical details', 1),
+  ('pap_smear', 'specimen', 'Nature of specimen', 2),
   ('pap_smear', 'microscopy', 'Microscopy', 3),
-  ('pap_smear', 'interpretation', 'Interpretation', 4),
-  ('pap_smear', 'organisms', 'Organisms / other findings', 5),
-  ('pap_smear', 'recommendation', 'Recommendation', 6)
+  ('pap_smear', 'diagnosis', 'Diagnosis', 4)
 on conflict (report_type, section_key) do nothing;

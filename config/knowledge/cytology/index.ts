@@ -25,9 +25,12 @@ export const CYTOLOGY_VERDICTS = [
   "negative", "positive", "reactive", "neoplastic",
 ];
 
-/** Thyroid (Bethesda), breast (IAC Yokohama) and salivary (Milan) FNAC categories. */
+/** Thyroid (Bethesda / TBSRTC), breast (IAC Yokohama) and salivary (Milan) FNAC
+ *  categories. The doctor's own terminology is kept exactly as dictated (e.g.
+ *  "FLUS", "TBSRTC Category III") and never modernised; these are guarded as
+ *  safety terms so any change is flagged, never applied. */
 export const FNAC_CATEGORIES = [
-  "Bethesda", "nondiagnostic", "non-diagnostic", "Yokohama", "Milan",
+  "Bethesda", "TBSRTC", "FLUS", "nondiagnostic", "non-diagnostic", "Yokohama", "Milan",
   "follicular neoplasm", "suspicious for malignancy", "suspicious for follicular neoplasm",
   "atypia of undetermined significance", "follicular lesion of undetermined significance",
 ];
@@ -50,8 +53,11 @@ export const PAP_CATEGORIES = [
 // ---------------------------------------------------------------------------
 
 export const FNAC_TERMS = [
-  "cellularity", "colloid", "follicular cells", "Hürthle cells", "lymphocytes",
-  "reactive lymphoid hyperplasia", "granulomas", "caseous necrosis", "epithelioid cells",
+  "cellularity", "colloid", "thin colloid", "follicular cells", "thyroid follicular epithelial cells",
+  "Hürthle cells", "lymphocytes", "mature lymphocytes", "plasma cells", "centrocytes", "histiocytes",
+  "immunoblasts", "tingible body macrophages", "polymorphous population of lymphoid cells",
+  "reactive lymphoid hyperplasia", "reactive hyperplasia", "nuclear crowding and overlapping",
+  "granulomas", "caseous necrosis", "epithelioid cells",
   "ductal cells", "myoepithelial cells", "fibroadenoma", "atypical cells",
   "suspicious for malignancy", "metastatic deposits", "aspirate", "number of passes",
 ];
@@ -65,9 +71,12 @@ export const FLUID_TERMS = [
 
 export const PAP_TERMS = [
   "koilocytes", "endocervical cells", "metaplastic cells", "transformation zone",
-  "squamous cells", "glandular cells", "reactive cellular changes", "atrophy",
-  "inflammation", "liquid-based", "conventional smear", "satisfactory for evaluation",
-  "unsatisfactory for evaluation",
+  "transformation zone component", "squamous cells", "superficial squamous cells",
+  "intermediate squamous cells", "parabasal cells", "glandular cells",
+  "reactive cellular changes", "reactive changes", "mild nucleomegaly",
+  "dense cytoplasmic eosinophilia", "vacuolations", "neutrophilic infiltrate",
+  "admixed with blood", "atrophy", "inflammation", "liquid-based", "conventional smear",
+  "cervical smear", "satisfactory for evaluation", "unsatisfactory for evaluation",
 ];
 
 /** Organisms and other findings reported on a Pap smear. */

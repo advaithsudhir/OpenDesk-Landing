@@ -10,7 +10,7 @@
 import { sectionKeys, sectionLabel, type ReportType } from "../../config/report-types";
 import { checkTemplateUse, fillTemplate, isCompoundTermFlag, isFillerOnly, isImpressionLeadInOmission, normaliseTnmStaging, runReportChecks, templateBlanks, trailingDiagnosisClause } from "../../reportChecks";
 import { BIOPSY, NOT_PLACED, resolveAssignments, type Assignment } from "./assign";
-import { findBiopsyNumber, formatSmearNumber, isBiopsyLeadOnly, matchesPattern, removeWordSequence } from "./biopsy";
+import { findBiopsyNumber, formatCytologyNumber, formatSmearNumber, isBiopsyLeadOnly, matchesPattern, removeWordSequence } from "./biopsy";
 import { callClaude } from "./claude";
 import { aiModels } from "./config";
 import { introducesFinding } from "./criticalTerms";
@@ -283,6 +283,14 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
       const smear = formatSmearNumber(data.biopsy.number ?? data.biopsy.spoken, { yearDigits, prefix });
       number = smear.number;
       if (smear.prefixNormalized) suggested = true; // confirm screen shows "Heard: …"
+    } else if (rt.numberFormat === "cytology") {
+      // "C26-582": the lab's cytology prefix (default from the report type), the
+      // two-digit year (filled in when only the running number is said), and the
+      // number. A missing/misheard prefix or a filled year asks for confirmation.
+      const prefix = String(lab.typeSettings?.[rt.id]?.prefix || rt.numberPrefix || "C");
+      const cyto = formatCytologyNumber(data.biopsy.number ?? data.biopsy.spoken, { prefix });
+      number = cyto.number;
+      if (cyto.prefixNormalized) suggested = true;
     } else {
       number = data.biopsy.number ? data.biopsy.number.replace(/\s+/g, "").toUpperCase() : null;
       if (!number || matchesPattern(number, lab.biopsyPattern) === false) {

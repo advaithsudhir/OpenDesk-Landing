@@ -10,7 +10,7 @@ import { fnac, fluidCytology, histopathology, papSmear, peripheralSmear, REPORT_
 import { visibleReportTypes } from "../lib/app/reportTypes.ts";
 import { checkTemplateUse, fillTemplate, isFillerOnly, normaliseDimensions, normaliseTnmStaging, runReportChecks, findNonLatin, trailingDiagnosisClause, isImpressionLeadInOmission, isCompoundTermFlag } from "../reportChecks.ts";
 import { MISSING_REASON, resolveAssignments } from "../lib/pipeline/assign.ts";
-import { findBiopsyNumber, formatSmearNumber, isBiopsyLeadOnly, removeWordSequence, spokenToId } from "../lib/pipeline/biopsy.ts";
+import { findBiopsyNumber, formatCytologyNumber, formatSmearNumber, isBiopsyLeadOnly, removeWordSequence, spokenToId } from "../lib/pipeline/biopsy.ts";
 import { stripPatientLead } from "../lib/pipeline/patientDetails.ts";
 import { segmentTranscript, withoutHint } from "../lib/pipeline/segment.ts";
 import { cleanSpecimenLabel, labelIsAutomatic, specimenLabelFrom } from "../lib/pipeline/specimen.ts";
@@ -1554,20 +1554,32 @@ test("'reduced in severe cases' is NOT split (no 'suggestive of' / 'consistent w
 /* ------------------------------------------------------------------ */
 console.log("Cytology report types (FNAC, fluid, Pap)");
 
-test("all three cytology types are registered, smear-numbered, with a bold impression", () => {
-  for (const [rt, id, impression] of [
-    [fnac, "fnac", "impression"],
-    [fluidCytology, "fluid_cytology", "impression"],
-    [papSmear, "pap_smear", "interpretation"],
+test("all three cytology types are registered, numbered, with a bold diagnosis / impression", () => {
+  for (const [rt, id, verdict, format] of [
+    [fnac, "fnac", "diagnosis", "smear"],
+    [fluidCytology, "fluid_cytology", "impression", "smear"],
+    [papSmear, "pap_smear", "diagnosis", "cytology"],
   ]) {
     assert.equal(REPORT_TYPES[id], rt, `${id} registered`);
-    assert.equal(rt.numberFormat, "smear", `${id} uses the smear number format`);
-    assert.ok(rt.numberPrefix, `${id} has a (placeholder) number prefix`);
-    assert.equal(rt.sections.find((s) => s.key === impression).bold, true, `${id} impression is bold`);
+    assert.equal(rt.numberFormat, format, `${id} uses the ${format} number format`);
+    assert.ok(rt.numberPrefix, `${id} has a number prefix`);
+    assert.equal(rt.sections.find((s) => s.key === verdict).bold, true, `${id} ${verdict} is bold`);
     assert.ok(rt.commonMishearings.length > 0, `${id} has mishearings`);
     assert.ok((rt.sttKeyterms ?? []).length > 0, `${id} has STT keyterms`);
     assert.ok((rt.safetyTerms ?? []).length > 0, `${id} guards category / verdict words`);
   }
+});
+
+test("FNAC and Pap match the lab's real section layout", () => {
+  assert.deepEqual(sectionKeys(fnac), ["specimen", "microscopy", "diagnosis"]);
+  assert.equal(fnac.numberLabel, "FNAC No.");
+  assert.equal(fnac.numberPrefix, "FN");
+  assert.deepEqual(sectionKeys(papSmear), ["clinical_details", "specimen", "microscopy", "diagnosis"]);
+  assert.equal(papSmear.numberLabel, "Cytology No.");
+  assert.equal(papSmear.numberPrefix, "C");
+  // FNAC keeps the doctor's own terminology (FLUS, TBSRTC) — guarded, never changed.
+  assert.ok(fnac.safetyTerms.some((t) => /flus/i.test(t)), "FLUS is a guarded term");
+  assert.ok(fnac.safetyTerms.some((t) => /tbsrtc/i.test(t)), "TBSRTC is a guarded term");
 });
 
 test("FNAC has no one-tap normal (sentence templates instead); fluid and Pap do", () => {
@@ -1575,10 +1587,17 @@ test("FNAC has no one-tap normal (sentence templates instead); fluid and Pap do"
   assert.ok((fnac.standardPhrases ?? []).length > 0, "FNAC offers sentence templates instead");
   assert.deepEqual(Object.keys(fluidCytology.normalFill).sort(), ["impression", "microscopy"]);
   assert.match(fluidCytology.normalFill.impression, /negative for malignancy/i);
-  assert.deepEqual(Object.keys(papSmear.normalFill).sort(), ["adequacy", "interpretation"]);
-  assert.match(papSmear.normalFill.interpretation, /NILM/);
-  assert.match(papSmear.normalFill.adequacy, /satisfactory/i);
-  assert.deepEqual(papSmear.optionalSections, ["recommendation"]);
+  assert.deepEqual(Object.keys(papSmear.normalFill).sort(), ["diagnosis", "microscopy", "specimen"]);
+  assert.equal(papSmear.normalFill.specimen, "Cervical smear.");
+  assert.match(papSmear.normalFill.microscopy, /predominantly sheets as well as scattered superficial and intermediate/);
+  // The Pap diagnosis fill always ends with the Bethesda 2014 footer line.
+  const papDiag = papSmear.normalFill.diagnosis.split("\n");
+  assert.equal(papDiag[papDiag.length - 1], "(The Bethesda system 2014)", "Bethesda footer is the last line");
+  assert.match(papSmear.normalFill.diagnosis, /Negative for Intraepithelial lesion or Malignancy\./);
+  // The standard extra diagnosis lines are offered (suggestions only).
+  const papDiagPhrases = (papSmear.standardPhrases ?? []).filter((p) => p.section === "diagnosis").map((p) => p.text);
+  assert.ok(papDiagPhrases.includes("Atrophic smear pattern."), "atrophic smear pattern offered");
+  assert.ok(papDiagPhrases.includes("Transformation zone component is absent."), "TZ-absent offered");
 });
 
 // (1) A category or verdict is never changed — a change is flagged, not applied.
@@ -1598,10 +1617,10 @@ test("a changed category or verdict is flagged, a faithful one is not (FNAC, flu
 
 // (2) A missing impression / interpretation is a required, dictated-only section
 //     (the pipeline flags it "Not dictated"; see also test-db-rules for status).
-test("the impression / interpretation is required and dictated-only", () => {
-  assert.deepEqual(fnac.requireDictated, ["impression"]);
+test("the diagnosis / impression is required and dictated-only", () => {
+  assert.deepEqual(fnac.requireDictated, ["diagnosis"]);
   assert.deepEqual(fluidCytology.requireDictated, ["impression"]);
-  assert.deepEqual(papSmear.requireDictated, ["interpretation"]);
+  assert.deepEqual(papSmear.requireDictated, ["diagnosis"]);
 });
 
 // (3) Mishearings are turned into suggestions (never applied automatically).
@@ -1673,6 +1692,28 @@ test("the correct prefix is not flagged, and an unrelated prefix is left alone",
   const other = formatSmearNumber("XYZ 361/26", { prefix: "PBF" });
   assert.equal(other.number, "XYZ 361/26", "a clearly different prefix is kept");
   assert.equal(other.prefixNormalized, false);
+});
+
+console.log("formatCytologyNumber (Pap: C26-582)");
+test("'C 582', 'C 26 582', 'C26-582' and 'C 26-582' all become 'C26-582'", () => {
+  const opts = { prefix: "C", year: 2026 };
+  for (const heard of ["C 582", "C 26 582", "C26-582", "C 26-582"]) {
+    assert.equal(formatCytologyNumber(heard, opts).number, "C26-582", `"${heard}" -> C26-582`);
+  }
+});
+test("a bare number gets the current year filled (and is flagged to confirm)", () => {
+  const r = formatCytologyNumber("C 582", { prefix: "C", year: 2026 });
+  assert.equal(r.number, "C26-582");
+  assert.equal(r.prefixNormalized, true, "filling the year asks the doctor to confirm");
+  // With the year already given, nothing is inferred.
+  assert.equal(formatCytologyNumber("C 26 582", { prefix: "C", year: 2026 }).prefixNormalized, false);
+});
+test("a missing prefix is filled from the lab's cytology prefix", () => {
+  assert.equal(formatCytologyNumber("26 582", { prefix: "C", year: 2026 }).number, "C26-582");
+});
+test("empty cytology number is null", () => {
+  assert.equal(formatCytologyNumber("").number, null);
+  assert.equal(formatCytologyNumber(null).number, null);
 });
 
 console.log("stripPatientLead (patient identity never reaches AI, storage or logs)");
