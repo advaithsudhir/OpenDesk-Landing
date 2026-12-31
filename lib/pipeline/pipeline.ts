@@ -8,7 +8,7 @@
 // API routes do) and never logs any text.
 
 import { sectionKeys, sectionLabel, type ReportType } from "../../config/report-types";
-import { checkTemplateUse, fillTemplate, isCompoundTermFlag, isFillerOnly, isImpressionLeadInOmission, normaliseTnmStaging, runReportChecks, templateBlanks, trailingDiagnosisClause } from "../../reportChecks";
+import { checkTemplateUse, fillTemplate, formatCytologyCategory, isCompoundTermFlag, isFillerOnly, isImpressionLeadInOmission, normaliseTnmStaging, runReportChecks, templateBlanks, trailingDiagnosisClause } from "../../reportChecks";
 import { BIOPSY, NOT_PLACED, resolveAssignments, type Assignment } from "./assign";
 import { findBiopsyNumber, formatCytologyNumber, formatSmearNumber, isBiopsyLeadOnly, matchesPattern, removeWordSequence } from "./biopsy";
 import { callClaude } from "./claude";
@@ -509,6 +509,7 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
       piece = pref.text;
       prefApplied.push(...pref.applied);
       piece = normaliseTnmStaging(piece); // "PT3N1B" → "pT3 N1b"
+      if (rt.categoryRomanNumerals) piece = formatCytologyCategory(piece); // "TBSRTC category two" → "TBSRTC Category II"
       const sep = text && !text.endsWith("\n") ? " " : "";
       const start = text.length + sep.length;
       text = text + sep + piece;
@@ -530,7 +531,18 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
       unassigned.push({ text: c, reason: "sounds like talk at the bench, not report text", likely_section: key });
       rawNew = removeWordSequence(rawNew, c) ?? rawNew;
     }
-    const cleanedNew = list.map((p) => spans.get(p.id)?.text ?? "").filter(Boolean).join(" ");
+    let cleanedNew = list.map((p) => spans.get(p.id)?.text ?? "").filter(Boolean).join(" ");
+
+    // Fixed boilerplate (e.g. the Pap "(The Bethesda system 2014)" footer): write
+    // it as the last line once the section has dictated content, and feed it to
+    // every check as if it were said, so it never trips a not-dictated, added or
+    // number flag. Skipped when the section is empty or already has the line.
+    const appendLine = (rt.autoAppend ?? []).find((a) => a.section === key)?.line;
+    if (appendLine && text.trim() && !text.includes(appendLine)) {
+      text += (text.endsWith("\n") ? "" : "\n") + appendLine;
+      rawNew = `${rawNew} ${appendLine}`.trim();
+      cleanedNew = `${cleanedNew} ${appendLine}`.trim();
+    }
 
     // Suggestions: kept ones (append mode), the Cleaner's, placement, template blanks.
     const suggestions: Suggestion[] =
@@ -705,7 +717,16 @@ async function run(input: PipelineInput, usage: UsageRecord[]): Promise<Pipeline
       raw_transcript: joinText(tpl?.heard, list.filter((p) => p.assignment).map((p) => p.raw).join(" ")),
       text,
       check_source: joinText(mode === "append" ? previousSource : "", rawNew),
-      suggestions: suggestions.sort((a, b) => a.start - b.start),
+      // Never show a word suggestion that changes nothing (same before and
+      // after): it would only offer a no-op the doctor can't apply.
+      suggestions: suggestions
+        .filter(
+          (s) =>
+            s.kind === "placement" ||
+            s.kind === "template_blank" ||
+            s.current_text.trim() !== s.suggested_text.trim(),
+        )
+        .sort((a, b) => a.start - b.start),
       auto_changes: [
         ...(reply?.changes ?? []).map((c): AutoChange => ({ from: c.from, to: c.to, type: c.type })),
         // One "Lab preference applied" row per distinct rule that fired.

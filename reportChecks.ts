@@ -156,6 +156,55 @@ export function normaliseTnmStaging(text: string): string {
   });
 }
 
+const CATEGORY_WORD_NUM: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9,
+};
+
+function toRomanNumeral(n: number): string {
+  const map: [number, string][] = [[10, "X"], [9, "IX"], [5, "V"], [4, "IV"], [1, "I"]];
+  let out = "";
+  for (const [v, s] of map) while (n >= v) { out += s; n -= v; }
+  return out;
+}
+
+function categoryNumberValue(tok: string): number {
+  const t = tok.toLowerCase();
+  if (/^\d+$/.test(t)) return parseInt(t, 10);
+  if (t in CATEGORY_WORD_NUM) return CATEGORY_WORD_NUM[t];
+  // Speech-to-text writes roman "II"/"III" as lowercase "ll"/"lll"; treat a
+  // lowercase L as an I, then read the numeral.
+  const roman = t.replace(/l/g, "i");
+  if (!/^[ivx]{1,6}$/.test(roman)) return 0;
+  const vals: Record<string, number> = { i: 1, v: 5, x: 10 };
+  let total = 0;
+  for (let k = 0; k < roman.length; k++) {
+    const cur = vals[roman[k]];
+    const next = vals[roman[k + 1]] ?? 0;
+    total += cur < next ? -cur : cur;
+  }
+  return total > 0 && total < 20 ? total : 0;
+}
+
+/**
+ * Display-only reformat of a dictated cytology category line: the category
+ * number is written in Roman numerals with a capitalised "Category", keeping
+ * the category system name exactly as said. "TBSRTC category two" → "TBSRTC
+ * Category II"; "Bethesda category 3" → "Bethesda Category III". The value is
+ * never changed and only a line that names a known system is touched, so it is
+ * safe to run on any cytology section and is idempotent.
+ */
+export function formatCytologyCategory(text: string): string {
+  const systems = "TBSRTC|Bethesda|Milan|Yokohama|IAC";
+  const re = new RegExp(
+    `\\b(${systems})\\b[ ,:\\u2013\\u2014-]*category\\s+(\\d+|one|two|three|four|five|six|seven|eight|nine|[ivxl]{1,6})\\b`,
+    "gi",
+  );
+  return text.replace(re, (whole, sys: string, num: string) => {
+    const n = categoryNumberValue(num);
+    return n ? `${sys} Category ${toRomanNumeral(n)}` : whole;
+  });
+}
+
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**

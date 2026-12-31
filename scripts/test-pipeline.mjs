@@ -16,7 +16,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createClient } from "@supabase/supabase-js";
-import { histopathology, peripheralSmear } from "../config/report-types/index.ts";
+import { fnac, histopathology, papSmear, peripheralSmear } from "../config/report-types/index.ts";
 import { matchesPattern } from "../lib/pipeline/biopsy.ts";
 import { runPipeline } from "../lib/pipeline/pipeline.ts";
 import { buildSttTerms } from "../lib/pipeline/sttTerms.ts";
@@ -265,6 +265,76 @@ const CASES = [
       ["nothing in Not placed", r.unassigned.length === 0],
     ],
   },
+  {
+    // FNAC (made-up). Live fixes: FN 905/26 number, "Satisfactory for
+    // evaluation." begins Microscopy, the subject "Moderately cellular smears
+    // show…" is kept, the diagnosis stays its own sentence, "colloid"/"goitre"
+    // kept, and "TBSRTC category two" is shown as "TBSRTC Category II".
+    name: "FNAC (made-up): FN 905/26, satisfactory→microscopy, subject kept, TBSRTC Category II",
+    reportType: fnac,
+    transcript:
+      "F N nine zero five slash twenty six. FNAC thyroid nodule right lobe. Satisfactory for evaluation. " +
+      "Moderately cellular smears show sheets and clusters of benign thyroid follicular cells in a background of " +
+      "abundant thick colloid. Few macrophages are seen. No atypia. Suggestive of colloid goitre. TBSRTC category two.",
+    checks: (r) => [
+      ["number FN 905/26", r.biopsy.number === "FN 905/26"],
+      ["specimen keeps the whole 'FNAC thyroid nodule right lobe'", /FNAC thyroid nodule right lobe/i.test(text(r, "specimen"))],
+      ["microscopy begins 'Satisfactory for evaluation'", /^Satisfactory for evaluation/i.test(text(r, "microscopy").trim())],
+      ["microscopy keeps the subject 'Moderately cellular smears show…' (not a fragment)", /moderately cellular smears show/i.test(text(r, "microscopy"))],
+      ["microscopy keeps 'thick colloid' and 'No atypia'", /thick colloid/i.test(text(r, "microscopy")) && /no atypia/i.test(text(r, "microscopy"))],
+      ["diagnosis: 'Suggestive of colloid goitre.' (singular colloid, UK goitre)", /suggestive of colloid goitre/i.test(text(r, "diagnosis")) && !/colloids|goiter/i.test(text(r, "diagnosis"))],
+      ["diagnosis shows 'TBSRTC Category II' (Roman numerals)", /TBSRTC Category II\b/.test(text(r, "diagnosis")) && !/category two|category 2\b/i.test(text(r, "diagnosis"))],
+      ["no suggestion that changes nothing", allSuggestions(r).every((s) => s.kind === "placement" || s.kind === "template_blank" || s.current_text.trim() !== s.suggested_text.trim())],
+      ["nothing in Not placed", r.unassigned.length === 0],
+    ],
+  },
+  {
+    // Pap smear (made-up). Live fixes: C26-905 number, "Cervical smear" kept as
+    // Nature of specimen, the FIRST "Satisfactory" begins Microscopy and the
+    // SECOND begins Diagnosis (everything after it there), "per vaginum" kept,
+    // the diagnosis lines each stand alone, and the Bethesda footer is added.
+    name: "Pap (made-up): C26-905, cervical smear kept, two 'Satisfactory' boundaries, Bethesda footer",
+    reportType: papSmear,
+    transcript:
+      "C nine zero five. White discharge per vaginum. Cervical smear. Satisfactory for evaluation. " +
+      "Smear shows predominantly superficial and intermediate squamous cells. Endocervical cells are identified. " +
+      "Few cells show reactive changes. Background shows neutrophilic infiltrate. Satisfactory for evaluation. " +
+      "Transformation zone component is present. Negative for intraepithelial lesion or malignancy. " +
+      "Reactive cellular changes associated with inflammation present.",
+    checks: (r) => [
+      ["number C26-905", r.biopsy.number === "C26-905"],
+      ["clinical details keep 'per vaginum' exactly", /per vaginum/i.test(text(r, "clinical_details"))],
+      ["nature of specimen is 'Cervical smear.' (kept, not dropped)", /cervical smear/i.test(text(r, "nature_of_specimen"))],
+      ["microscopy begins with the first 'Satisfactory for evaluation'", /^Satisfactory for evaluation/i.test(text(r, "microscopy").trim())],
+      ["microscopy has the findings (Smear shows…, endocervical, neutrophilic)", /smear shows/i.test(text(r, "microscopy")) && /endocervical/i.test(text(r, "microscopy")) && /neutrophilic/i.test(text(r, "microscopy"))],
+      ["microscopy does NOT contain the diagnosis lines", !/transformation zone/i.test(text(r, "microscopy")) && !/negative for intraepithelial/i.test(text(r, "microscopy"))],
+      ["diagnosis has the second 'Satisfactory', TZ, negative and reactive lines", /satisfactory for evaluation/i.test(text(r, "diagnosis")) && /transformation zone component is present/i.test(text(r, "diagnosis")) && /negative for intraepithelial lesion or malignancy/i.test(text(r, "diagnosis")) && /reactive cellular changes associated with inflammation/i.test(text(r, "diagnosis"))],
+      ["diagnosis ends with '(The Bethesda system 2014)'", /\(The Bethesda system 2014\)\s*$/.test(text(r, "diagnosis").trim())],
+      ["the Bethesda footer did not raise a check issue", !issuesOf(r, "diagnosis").some((i) => /2014|not dictated|not said/i.test(i.message))],
+      ["nothing in Not placed", r.unassigned.length === 0],
+    ],
+  },
+  {
+    // Peripheral smear (made-up). Live fixes: PBF 905/26 number, "differential
+    // count" kept, and the impression is NOT split at the comma before a
+    // qualifier ("likely iron deficiency" stays part of the one finding).
+    name: "smear (made-up): PBF 905/26, qualifier not split into a second item",
+    reportType: peripheralSmear,
+    transcript:
+      "P B F nine zero five slash twenty six. Red blood cells show microcytic hypochromic picture with mild " +
+      "anisopoikilocytosis. Few pencil cells and target cells are seen. Total count within normal limits. " +
+      "Differential count shows normal distribution. No abnormal cells seen. Platelets are adequate. " +
+      "Microcytic hypochromic anaemia, likely iron deficiency.",
+    checks: (r) => [
+      ["number PBF 905/26 (not PBF9/05/26)", r.biopsy.number === "PBF 905/26"],
+      ["RBCs: microcytic hypochromic, anisopoikilocytosis, pencil & target cells", /microcytic hypochromic/i.test(text(r, "rbcs")) && /anisopoikilocytosis/i.test(text(r, "rbcs")) && /pencil cells/i.test(text(r, "rbcs")) && /target cells/i.test(text(r, "rbcs"))],
+      ["WBCs keep 'Differential count' exactly", /differential count/i.test(text(r, "wbcs"))],
+      ["Platelets: adequate", /adequate/i.test(text(r, "platelets"))],
+      ["Diagnosis keeps the qualifier as ONE finding (not split at the comma)", /microcytic hypochromic anaemia,?\s*likely iron deficiency/i.test(text(r, "diagnosis"))],
+      ["Diagnosis is NOT numbered into two items", !/\b2\.\s/.test(text(r, "diagnosis"))],
+      ["nothing in Not placed", r.unassigned.length === 0],
+    ],
+  },
 ];
 
 // USD per million tokens (cache write = 5-minute TTL). Check
@@ -378,9 +448,14 @@ const keyterms = buildSttTerms(lab);
 const packTerms = new Set(packKeyterms().map((t) => t.toLowerCase()));
 console.log(`Speech keyterms for this lab: ${keyterms.length} (${keyterms.filter((t) => packTerms.has(t.toLowerCase())).length} from the knowledge pack)\n`);
 
+// Run a subset with ONLY=<substring of the case name> (e.g. ONLY=made-up),
+// to avoid paying for every case while iterating on one group.
+const only = (process.env.ONLY ?? "").toLowerCase();
+const casesToRun = only ? CASES.filter((c) => c.name.toLowerCase().includes(only)) : CASES;
+
 // Follow-up dictations go into the case as the previous dictation left it.
 let caseTexts = {};
-for (const [i, { name, transcript, checks, lowConfidence, followUp, reportType }] of CASES.entries()) {
+for (const [i, { name, transcript, checks, lowConfidence, followUp, reportType }] of casesToRun.entries()) {
   if (!followUp) caseTexts = {};
   const before = { ...caseTexts };
   line("═");

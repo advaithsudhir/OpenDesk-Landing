@@ -55,8 +55,12 @@ export const peripheralSmear: ReportType = {
       sentence: [],
     },
     wbcs: {
+      // "differential count" and "total leukocyte count" are findings, not
+      // labels ("Differential count shows normal distribution.") — keep them in
+      // the text, never strip them and restore a "White blood cells" subject.
+      // They still place text in WBCs through the meaning clues below.
       strong: ["wbcs", "wbc"],
-      startOnly: ["white blood cells", "white cells", "white blood cell", "white cell", "total leukocyte count", "differential count", "leukocytes", "leucocytes"],
+      startOnly: ["white blood cells", "white cells", "white blood cell", "white cell", "leukocytes", "leucocytes"],
       sentence: [],
     },
     platelets: {
@@ -89,6 +93,7 @@ export const peripheralSmear: ReportType = {
     "Never leave a sentence starting with a bare verb (\"Are adequate…\", \"Shows mild leukocytosis\") or a bare \"Cells…\": the section name was said as a heading and its subject was dropped. Restore the subject so the sentence reads naturally — RBCs: \"Red blood cells are…\" or \"Nucleated red blood cells…\"; WBCs: \"White blood cells show…\" / \"The total leukocyte count…\"; Platelets: \"Platelets are…\". This is the one time you add words; keep every finding and qualifier unchanged. Once the subject is restored, apply the lab's standard wording if the sentence then means exactly the same.",
     "\"slash\" between two words becomes \"/\" with no spaces: \"reactive slash atypical\" → \"reactive/atypical\". Keep both words.",
     "Diagnosis (impression) section: drop a lead-in like \"Peripheral smear showing\" / \"Peripheral smear shows\" / \"Impression\". If the impression then names more than one finding (findings joined by \"and\", a comma or a semicolon), write them as a numbered list \"1. … 2. …\", one finding per line, keeping each finding's own qualifiers attached to it — e.g. \"mild leukocytosis and relative lymphocytosis with reactive/atypical lymphocytes\" becomes \"1. Mild leukocytosis.\" and \"2. Relative lymphocytosis with reactive/atypical lymphocytes.\" (the \"with reactive/atypical lymphocytes\" stays part of the second finding, not a third). A single finding is not numbered. Capitalise each finding and end it with a full stop. Never drop, add or merge a finding or a qualifier.",
+    "Do NOT split a finding at a comma when what follows is a qualifier of the SAME finding — one that starts with \"likely\", \"suggestive of\", \"probably\", \"possibly\", \"most likely\", \"favouring\", \"in favour of\", \"consistent with\", \"query\" or \"?\". Keep it as one item: \"Microcytic hypochromic anaemia, likely iron deficiency.\" stays a single diagnosis (never \"1. Microcytic hypochromic anaemia. 2. Likely iron deficiency.\").",
     "Expand \"RBC\"/\"WBC\" to \"Red blood cells\"/\"White blood cells\" only at the start of a sentence, and only when using the lab's standard wording; otherwise keep what was said.",
   ],
 

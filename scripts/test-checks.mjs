@@ -8,7 +8,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { fnac, fluidCytology, histopathology, papSmear, peripheralSmear, REPORT_TYPES, sectionKeys, sttContextFor } from "../config/report-types/index.ts";
 import { visibleReportTypes } from "../lib/app/reportTypes.ts";
-import { checkTemplateUse, fillTemplate, isFillerOnly, normaliseDimensions, normaliseTnmStaging, runReportChecks, findNonLatin, trailingDiagnosisClause, isImpressionLeadInOmission, isCompoundTermFlag } from "../reportChecks.ts";
+import { checkTemplateUse, fillTemplate, formatCytologyCategory, isFillerOnly, normaliseDimensions, normaliseTnmStaging, runReportChecks, findNonLatin, trailingDiagnosisClause, isImpressionLeadInOmission, isCompoundTermFlag } from "../reportChecks.ts";
 import { MISSING_REASON, resolveAssignments } from "../lib/pipeline/assign.ts";
 import { findBiopsyNumber, formatCytologyNumber, formatSmearNumber, isBiopsyLeadOnly, removeWordSequence, spokenToId } from "../lib/pipeline/biopsy.ts";
 import { stripPatientLead } from "../lib/pipeline/patientDetails.ts";
@@ -1735,6 +1735,99 @@ test("a missing prefix is filled from the lab's cytology prefix", () => {
 test("empty cytology number is null", () => {
   assert.equal(formatCytologyNumber("").number, null);
   assert.equal(formatCytologyNumber(null).number, null);
+});
+
+/* ------------------------------------------------------------------ */
+console.log("Cytology / smear live fixes (FNAC, Pap, smear)");
+
+// Smear number: the running number is never split into date-like parts.
+test("'P B F nine zero five slash twenty six' → 'PBF 905/26' (not PBF9/05/26)", () => {
+  assert.equal(formatSmearNumber("P B F nine zero five slash twenty six", { prefix: "PBF" }).number, "PBF 905/26");
+  // Even if speech-to-text / the Segmenter already broke it up like a date.
+  assert.equal(formatSmearNumber("PBF9/05/26", { prefix: "PBF" }).number, "PBF 905/26");
+  assert.equal(formatSmearNumber("PBF 9/05/26", { prefix: "PBF" }).number, "PBF 905/26");
+  // FNAC uses the same smear format with an FN prefix.
+  assert.equal(formatSmearNumber("F N nine zero five slash twenty six", { prefix: "FN" }).number, "FN 905/26");
+  // A plain, correctly grouped number is unchanged.
+  assert.equal(formatSmearNumber("PBF 361/26", { prefix: "PBF" }).number, "PBF 361/26");
+});
+
+// Category display: Roman numerals, capital "Category", value and system kept.
+test("cytology category shown with Roman numerals ('TBSRTC category two' → 'TBSRTC Category II')", () => {
+  assert.equal(formatCytologyCategory("TBSRTC category two"), "TBSRTC Category II");
+  assert.equal(formatCytologyCategory("TBSRTC category 2"), "TBSRTC Category II");
+  assert.equal(formatCytologyCategory("Bethesda category 3"), "Bethesda Category III");
+  assert.equal(formatCytologyCategory("Bethesda category six"), "Bethesda Category VI");
+  // Speech-to-text "ll"/"lll" for II/III.
+  assert.equal(formatCytologyCategory("TBSRTC category ll"), "TBSRTC Category II");
+  // Idempotent: an already-formatted line is unchanged.
+  assert.equal(formatCytologyCategory("TBSRTC Category II"), "TBSRTC Category II");
+  // The value is never changed and non-category text is left alone.
+  assert.equal(formatCytologyCategory("Suggestive of colloid goitre."), "Suggestive of colloid goitre.");
+});
+
+// FNAC mishearings of the TBSRTC category system and "thyroid nodule".
+test("FNAC mishearings: TBSRTC variants and 'thyroid nodal' become suggestions", () => {
+  const fix = (text) => findMishearings(fnac.commonMishearings, text).map((m) => m.suggested_text);
+  assert.ok(fix("T B S R T C category two").includes("TBSRTC"), "'T B S R T C' → TBSRTC");
+  assert.ok(fix("GBSR TC category two").includes("TBSRTC"), "'GBSR TC' → TBSRTC");
+  assert.ok(fix("TBS RTC category two").includes("TBSRTC"), "'TBS RTC' → TBSRTC");
+  assert.ok(fix("FNAC thyroid nodal right lobe").includes("thyroid nodule"), "'thyroid nodal' → 'thyroid nodule'");
+});
+
+// "Satisfactory for evaluation" boundaries, by occurrence.
+test("FNAC: the first 'Satisfactory for evaluation' begins Microscopy", () => {
+  const seg = segmentTranscript(
+    "FNAC thyroid nodule right lobe. Satisfactory for evaluation. Moderately cellular smears show sheets of cells. No atypia. Suggestive of colloid goitre.",
+    fnac,
+  );
+  const micro = seg.segments.find((s) => /satisfactory for evaluation/i.test(s.text));
+  assert.ok(micro && micro.heading === "microscopy", "'Satisfactory for evaluation' is kept and begins Microscopy");
+  // The specimen line (with "FNAC") is kept, never dropped.
+  assert.ok(seg.segments.some((s) => /FNAC thyroid nodule right lobe/i.test(s.text)), "the FNAC specimen line is kept whole");
+});
+
+test("Pap: first 'Satisfactory' → Microscopy, second → Diagnosis (everything after under Diagnosis)", () => {
+  const seg = segmentTranscript(
+    "White discharge per vaginum. Cervical smear. Satisfactory for evaluation. Smear shows superficial and intermediate squamous cells. Satisfactory for evaluation. Transformation zone component is present. Negative for intraepithelial lesion or malignancy.",
+    papSmear,
+  );
+  const sats = seg.segments.filter((s) => /^satisfactory for evaluation/i.test(s.text.trim()));
+  assert.equal(sats.length, 2, "both 'Satisfactory' lines are kept as text");
+  assert.equal(sats[0].heading, "microscopy", "the first begins Microscopy");
+  assert.equal(sats[1].heading, "diagnosis", "the second begins Diagnosis");
+  // Lines after the second fall under Diagnosis.
+  const tz = seg.segments.find((s) => /transformation zone/i.test(s.text));
+  assert.equal(tz?.under, "diagnosis", "'Transformation zone…' is under Diagnosis");
+  const neg = seg.segments.find((s) => /negative for intraepithelial/i.test(s.text));
+  assert.equal(neg?.under, "diagnosis", "'Negative for…' is under Diagnosis");
+  // "Cervical smear" is kept (never dropped) and placed in Nature of specimen.
+  const cs = seg.segments.find((s) => /cervical smear/i.test(s.text));
+  assert.ok(cs && cs.heading === "nature_of_specimen", "'Cervical smear' is kept as Nature of specimen");
+});
+
+// Config wiring for the live fixes.
+test("FNAC labels the case from the Specimen section; Pap auto-adds the Bethesda footer", () => {
+  assert.equal(fnac.labelSection, "specimen");
+  assert.equal(fnac.categoryRomanNumerals, true);
+  assert.deepEqual(fnac.orderedSentenceHeadings, [{ phrase: "satisfactory for evaluation", sections: ["microscopy"] }]);
+  const footer = papSmear.autoAppend?.find((a) => a.section === "diagnosis")?.line;
+  assert.equal(footer, "(The Bethesda system 2014)", "Pap diagnosis auto-appends the Bethesda footer");
+  assert.deepEqual(papSmear.orderedSentenceHeadings, [
+    { phrase: "satisfactory for evaluation", sections: ["microscopy", "diagnosis"] },
+  ]);
+  // "smears show" is no longer a heading that would strip the subject.
+  for (const rt of [fnac, papSmear]) {
+    assert.ok(!rt.headings.microscopy.strong.includes("smears show"), `${rt.id}: 'smears show' is not a strong heading`);
+  }
+});
+
+// The Bethesda footer, added as "said", must not trip number/added checks.
+test("the auto-added Bethesda footer never trips a number or added-text check", () => {
+  const diag = "Satisfactory for evaluation. Transformation zone component is present. Negative for intraepithelial lesion or malignancy.";
+  const footer = "(The Bethesda system 2014)";
+  const r = runReportChecks(`${diag} ${footer}`, `${diag}\n${footer}`, "", papSmear.safetyTerms ?? []);
+  assert.ok(!r.issues.some((i) => i.type === "NUMBER"), "2014 in both heard and report → no number flag");
 });
 
 console.log("stripPatientLead (patient identity never reaches AI, storage or logs)");

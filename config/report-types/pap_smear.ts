@@ -56,12 +56,17 @@ export const papSmear: ReportType = {
       sentence: [],
     },
     nature_of_specimen: {
+      // "cervical smear" is the specimen content, not just a label, so it is a
+      // sentence heading (kept in the text) — it must never be dropped.
       strong: ["nature of specimen", "specimen"],
-      startOnly: ["conventional", "liquid-based", "liquid based", "cervical smear"],
-      sentence: [],
+      startOnly: ["conventional", "liquid-based", "liquid based"],
+      sentence: ["cervical smear"],
     },
     microscopy: {
-      strong: ["microscopy", "cytology", "smears show", "smear shows"],
+      // "smears show" / "smear shows" are NOT headings (removing them would
+      // strip the subject). The Microscopy boundary is the FIRST "Satisfactory
+      // for evaluation." (orderedSentenceHeadings); the second begins Diagnosis.
+      strong: ["microscopy", "cytology"],
       startOnly: [],
       sentence: [],
     },
@@ -76,13 +81,16 @@ export const papSmear: ReportType = {
     clinical_details: ["known case of", "presenting with", "clinical history", "parity", "menstrual"],
     nature_of_specimen: ["cervical smear", "conventional smear", "liquid-based", "pap smear received"],
     microscopy: ["squamous cells", "superficial and intermediate squamous cells", "parabasal cells", "koilocytes", "metaplastic cells", "endocervical cells", "reactive cellular changes", "reactive changes", "mild nucleomegaly", "dense cytoplasmic eosinophilia", "vacuolations", "neutrophilic infiltrate", "admixed with blood", "atrophy", "smear shows"],
-    diagnosis: ["satisfactory for evaluation", "transformation zone component", "negative for intraepithelial lesion", "NILM", "ASC-US", "ASC-H", "LSIL", "HSIL", "AGC", "AIS", "the bethesda system"],
+    diagnosis: ["satisfactory for evaluation", "transformation zone component", "negative for intraepithelial lesion", "reactive cellular changes associated with inflammation", "atrophic smear pattern", "NILM", "ASC-US", "ASC-H", "LSIL", "HSIL", "AGC", "AIS", "the bethesda system"],
   },
 
   formattingRules: [
     "NEVER choose, add or change a Bethesda category (NILM, ASC-US, ASC-H, LSIL, HSIL, AGC, AIS) or the verdict words benign, atypical, suspicious or malignant. Place only what the doctor said. If a finding sounds like a different category, leave it as said and let it be flagged.",
     "Never turn one category into another (LSIL ↔ HSIL, ASC-US ↔ ASC-H, negative ↔ positive). Keep the exact letters and grade dictated.",
-    "Diagnosis: keep \"(The Bethesda system 2014)\" as the last line of the diagnosis; never remove it and never place any line after it. Drop a lead-in like \"Diagnosis\" / \"Interpretation\". If nothing was dictated for the diagnosis, leave it empty — do not infer one.",
+    "Diagnosis: \"(The Bethesda system 2014)\" is added automatically as the last line — do not write it yourself and never place any line after it. Drop a lead-in like \"Diagnosis\" / \"Interpretation\". If nothing was dictated for the diagnosis, leave it empty — do not infer one.",
+    "Keep each diagnosis statement as its own sentence; never merge one into the previous sentence. Lines such as \"Negative for intraepithelial lesion or malignancy.\", \"Transformation zone component is present.\" / \"… is absent.\", \"Reactive cellular changes associated with inflammation present.\" and \"Atrophic smear pattern.\" each stand alone.",
+    "Keep the subject at the start of a microscopy sentence: \"Smear shows …\", \"Smears show …\". Never shorten it to a fragment.",
+    "Keep medical phrasing exactly as dictated — including \"per vaginum\" — and use UK/Indian spelling (haemorrhage, oesophagus). Never reword these.",
     "Keep every organism and qualifier exactly as dictated; do not add an organism or finding that was not said.",
   ],
 
@@ -108,4 +116,12 @@ export const papSmear: ReportType = {
   standardPhrases: STANDARD_PHRASES,
   normalFill: { nature_of_specimen: NORMAL.specimen, microscopy: NORMAL.microscopy, diagnosis: NORMAL.diagnosis },
   requireDictated: ["diagnosis"],
+
+  // The FIRST "Satisfactory for evaluation." begins Microscopy; the SECOND
+  // begins Diagnosis, so everything after it falls under Diagnosis.
+  orderedSentenceHeadings: [{ phrase: "satisfactory for evaluation", sections: ["microscopy", "diagnosis"] }],
+  // Every Pap diagnosis ends with the Bethesda 2014 footer, added automatically
+  // (treated as "said", so it never trips a not-dictated / added / number flag).
+  autoAppend: [{ section: "diagnosis", line: BETHESDA_FOOTER }],
+  categoryRomanNumerals: true,
 };

@@ -13,6 +13,7 @@
 
 import { NextResponse } from "next/server";
 import * as z from "zod/v4";
+import { getReportType } from "@/config/report-types";
 import { verifyDraft } from "@/lib/pipeline/draft";
 import { toSectionPayload } from "@/lib/pipeline/save";
 import { cleanSpecimenLabel, specimenLabelFrom } from "@/lib/pipeline/specimen";
@@ -44,8 +45,9 @@ export async function POST(request: Request) {
     const stray = Object.keys(corrections).filter((k) => !dictated.has(k as never));
     if (stray.length) throw new HttpError(400, `No dictation for ${stray.join(", ")}; edit those sections after the case is created.`);
 
+    const labelKey = getReportType(reportType)?.labelSection ?? "nature_of_specimen";
     const natureText =
-      corrections.nature_of_specimen ?? draft.sections.find((s) => s.section_key === "nature_of_specimen")?.text ?? "";
+      corrections[labelKey] ?? draft.sections.find((s) => s.section_key === labelKey)?.text ?? "";
     const specimenLabel = body.specimen_label?.trim() ? cleanSpecimenLabel(body.specimen_label) : specimenLabelFrom(natureText);
     const sections = toSectionPayload(draft.sections, corrections);
 

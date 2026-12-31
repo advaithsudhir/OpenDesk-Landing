@@ -53,7 +53,8 @@ export const PAP_CATEGORIES = [
 // ---------------------------------------------------------------------------
 
 export const FNAC_TERMS = [
-  "cellularity", "colloid", "thin colloid", "follicular cells", "thyroid follicular epithelial cells",
+  "cellularity", "colloid", "thin colloid", "thick colloid", "goitre", "colloid goitre", "thyroid nodule",
+  "follicular cells", "thyroid follicular epithelial cells",
   "Hürthle cells", "lymphocytes", "mature lymphocytes", "plasma cells", "centrocytes", "histiocytes",
   "immunoblasts", "tingible body macrophages", "polymorphous population of lymphoid cells",
   "reactive lymphoid hyperplasia", "reactive hyperplasia", "nuclear crowding and overlapping",
@@ -103,6 +104,11 @@ export const FNAC_MISHEARINGS: Mishearing[] = [
   ...COMMON_MISHEARINGS,
   { pattern: "\\bhurtle cells\\b", suggestion: "Hürthle cells", reason: "spelling: \"Hürthle cells\"" },
   { pattern: "\\bbethesda\\b", suggestion: "Bethesda", reason: "category system: \"Bethesda\" — confirm the category" },
+  // "TBSRTC" mangled by speech-to-text: spaced out, or the leading T heard as G.
+  { pattern: "\\bt\\s*b\\s*s\\s*r\\s*t\\s*c\\b", suggestion: "TBSRTC", reason: "category system: \"TBSRTC\" — confirm the category" },
+  { pattern: "\\bg\\s*b\\s*s\\s*r\\s*t\\s*c\\b", suggestion: "TBSRTC", reason: "category system: \"TBSRTC\" — confirm the category" },
+  // "thyroid nodal" is almost always "thyroid nodule".
+  { pattern: "\\bthyroid nodal\\b", suggestion: "thyroid nodule", reason: "likely \"thyroid nodule\"" },
 ];
 
 export const FLUID_MISHEARINGS: Mishearing[] = [...COMMON_MISHEARINGS];

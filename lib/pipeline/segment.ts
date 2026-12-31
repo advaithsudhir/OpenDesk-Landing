@@ -74,6 +74,23 @@ export function segmentTranscript(
   const tokens = transcript.split(/\s+/).filter(Boolean);
   const normed = tokens.map(norm);
 
+  // Ordered sentence-headings: the same sentence (e.g. "Satisfactory for
+  // evaluation.") that is kept in the text but maps to a different section by
+  // how many times it has been said. Counted and matched below.
+  const ordered = (rt.orderedSentenceHeadings ?? []).map((o) => ({
+    words: o.phrase.split(/\s+/).map(norm).filter(Boolean),
+    sections: o.sections,
+    seen: 0,
+  }));
+  const orderedAt = (i: number): { rule: (typeof ordered)[number]; len: number } | null => {
+    for (const o of ordered) {
+      const len = o.words.length;
+      if (!len || i + len > tokens.length) continue;
+      if (o.words.every((w, j) => normed[i + j] === w)) return { rule: o, len };
+    }
+    return null;
+  };
+
   const matchAt = (i: number): { phrase: Phrase; len: number; lead: number } | null => {
     for (const phrase of phrases) {
       const leads = phrase.kind === "strong" ? [[], ...LEAD_WORDS] : [[]];
@@ -139,6 +156,20 @@ export function segmentTranscript(
       i += label.len;
       continue; // the description that follows is this heading's text
     }
+    // Ordered sentence-heading ("Satisfactory for evaluation."): keep the words
+    // and set the section for this occurrence. Only at the start of a sentence,
+    // so a mid-sentence mention is left as ordinary text.
+    const ord = orderedAt(i);
+    if (ord && !(cur.length && NOT_BEFORE_A_LABEL.has(norm(cur[cur.length - 1])))) {
+      close();
+      curHeading = ord.rule.sections[Math.min(ord.rule.seen, ord.rule.sections.length - 1)];
+      ord.rule.seen++;
+      cur.push(...tokens.slice(i, i + ord.len));
+      i += ord.len;
+      if (endsSentence(tokens[i - 1])) close();
+      continue;
+    }
+
     const m = matchAt(i);
     const kind = m?.phrase.kind;
     const lastToken = m ? tokens[i + m.len - 1] : tokens[i];

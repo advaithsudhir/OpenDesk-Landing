@@ -165,7 +165,11 @@ export function formatSmearNumber(
   const yearDigits = opts.yearDigits === 4 ? 4 : 2;
   const canon = (opts.prefix ?? "").replace(/[^A-Za-z]/g, "").toUpperCase();
   const compact = spokenToId(raw.split(/\s+/)); // "PBF 361 slash 26" -> "PBF361/26"
-  const m = compact.match(/^([A-Z]*)(\d+)\/(\d+)$/);
+  // Allow extra internal slashes: speech-to-text (and the Segmenter) sometimes
+  // break the running number up like a date — "nine zero five slash twenty six"
+  // heard as "PBF9/05/26". The LAST group is the year; everything before it is
+  // the running number, rejoined. So "PBF9/05/26" and "PBF905/26" both give 905.
+  const m = compact.match(/^([A-Z]*)([\d]+(?:\/[\d]+)+)$/);
   if (!m) return { number: compact.replace(/\s+/g, " ").trim().toUpperCase(), prefixNormalized: false };
   let prefix = m[1];
   let prefixNormalized = false;
@@ -173,8 +177,9 @@ export function formatSmearNumber(
     prefix = canon;
     prefixNormalized = true;
   }
-  const main = m[2].replace(/^0+(?=\d)/, "");
-  let year = m[3].replace(/^0+(?=\d)/, "");
+  const groups = m[2].split("/").filter(Boolean);
+  const main = groups.slice(0, -1).join("").replace(/^0+(?=\d)/, "");
+  let year = groups[groups.length - 1].replace(/^0+(?=\d)/, "");
   if (yearDigits === 2 && year.length > 2) year = year.slice(-2);
   else if (yearDigits === 4 && year.length === 2) year = `20${year}`;
   year = year.padStart(yearDigits, "0");

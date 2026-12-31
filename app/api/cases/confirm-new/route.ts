@@ -11,6 +11,7 @@
 
 import { NextResponse } from "next/server";
 import * as z from "zod/v4";
+import { getReportType } from "@/config/report-types";
 import { verifyDraft } from "@/lib/pipeline/draft";
 import { toSectionPayload } from "@/lib/pipeline/save";
 import { cleanSpecimenLabel, specimenLabelFrom } from "@/lib/pipeline/specimen";
@@ -54,9 +55,11 @@ export async function POST(request: Request) {
       throw new HttpError(400, `No dictation for ${stray.join(", ")}; edit those sections after the case is created.`);
     }
 
-    // The doctor's label, cleaned; if none, one made from Nature of specimen.
+    // The doctor's label, cleaned; if none, one made from the type's label
+    // section (Nature of specimen for most types, Specimen for FNAC).
+    const labelKey = getReportType(reportType)?.labelSection ?? "nature_of_specimen";
     const natureText =
-      corrections.nature_of_specimen ?? draft.sections.find((s) => s.section_key === "nature_of_specimen")?.text ?? "";
+      corrections[labelKey] ?? draft.sections.find((s) => s.section_key === labelKey)?.text ?? "";
     const specimenLabel = body.specimen_label?.trim()
       ? cleanSpecimenLabel(body.specimen_label)
       : specimenLabelFrom(natureText);

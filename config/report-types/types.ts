@@ -154,6 +154,40 @@ export type ReportType = {
    * other term change is kept.
    */
   checkerCompoundTerms?: string[];
+
+  /**
+   * A sentence that is itself report content (kept in the text) AND marks the
+   * start of a section, where the same sentence maps to a DIFFERENT section by
+   * how many times it has been said. The nth occurrence (1-based) begins
+   * `sections[n-1]`; past the last entry it keeps using the last section.
+   * Cytology "Satisfactory for evaluation.": on FNAC the first (and only) one
+   * begins Microscopy; on Pap the first begins Microscopy and the second begins
+   * Diagnosis (so everything after it falls under Diagnosis).
+   */
+  orderedSentenceHeadings?: { phrase: string; sections: string[] }[];
+
+  /**
+   * A fixed boilerplate line always written at the end of a section once it has
+   * dictated content (e.g. the Pap "(The Bethesda system 2014)" footer). It is
+   * added for display and treated as "said" by every check, so it never trips a
+   * "not dictated", added-text or number-mismatch flag. Skipped when the section
+   * is empty.
+   */
+  autoAppend?: { section: string; line: string }[];
+
+  /**
+   * The section whose first sentence becomes the case's short specimen label in
+   * the case list. Default "nature_of_specimen"; FNAC uses "specimen".
+   */
+  labelSection?: string;
+
+  /**
+   * Write a dictated cytology category number in Roman numerals with a
+   * capitalised "Category" — a display-only reformat of what the doctor said
+   * ("TBSRTC category two" → "TBSRTC Category II"). Never changes the category
+   * system name or the value; only FNAC/Pap-style category lines are touched.
+   */
+  categoryRomanNumerals?: boolean;
 };
 
 export const sectionKeys = (rt: ReportType) => [...rt.sections].sort((a, b) => a.order - b.order).map((s) => s.key);

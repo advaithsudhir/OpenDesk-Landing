@@ -32,12 +32,18 @@ export const fnac: ReportType = {
 
   headings: {
     specimen: {
+      // "fnac" is specimen content ("FNAC thyroid nodule right lobe"), not just
+      // a label — a sentence heading so the whole line is kept, never dropped.
       strong: ["specimen", "site and nature of specimen", "nature of specimen", "site of lesion"],
-      startOnly: ["fnac", "site", "aspirate", "procedure", "number of passes"],
-      sentence: [],
+      startOnly: ["site", "aspirate", "procedure", "number of passes"],
+      sentence: ["fnac"],
     },
     microscopy: {
-      strong: ["microscopy", "cytology", "smears show", "smear shows"],
+      // "smears show" / "smear shows" are NOT headings: removing them would
+      // strip the subject ("Moderately cellular smears show …" → a fragment).
+      // The Microscopy boundary is the first "Satisfactory for evaluation."
+      // (orderedSentenceHeadings) and the meaning clues below.
+      strong: ["microscopy", "cytology"],
       startOnly: ["aspirate shows"],
       sentence: [],
     },
@@ -57,8 +63,11 @@ export const fnac: ReportType = {
   formattingRules: [
     "NEVER choose, add or change a diagnostic category (TBSRTC / Bethesda, Milan, Yokohama) or the verdict words benign, atypical, suspicious or malignant. Place only what the doctor said. If something sounds like a different category, leave it as said and let it be flagged.",
     "Keep the doctor's own terminology exactly as dictated — including older or lab-specific terms such as FLUS and a category line like \"TBSRTC Category III\". Never modernise, expand or rephrase a category or its abbreviation.",
+    "The ONLY change allowed to a category line is its display: write the category number in Roman numerals with a capitalised \"Category\" — \"TBSRTC category two\" → \"TBSRTC Category II\", \"Bethesda category 3\" → \"Bethesda Category III\". Never change the system name or the number's value.",
     "Keep every qualifier and finding exactly as dictated (cellular, scant, adequate, atypical, suspicious, reactive, and every negation). Never turn one category or verdict into another.",
-    "Diagnosis: a dictated diagnosis usually starts \"Suggestive of …\"; keep it. Drop a lead-in like \"Diagnosis\" / \"Impression\". If nothing was dictated for the diagnosis, leave it empty — do not infer one.",
+    "Keep the subject at the start of a microscopy sentence: \"Smear shows …\", \"Smears show …\", \"Moderately cellular smears show …\". Never shorten it to a fragment (never \"Shows …\" or \"Sheets and clusters …\").",
+    "Keep medical phrasing exactly as said and use UK/Indian spelling: \"colloid\" stays singular as dictated, \"goitre\" (not goiter), haemorrhage, oesophagus. Never reword these.",
+    "Diagnosis: a dictated diagnosis usually starts \"Suggestive of …\"; keep it, and keep it as its own sentence (never merge it into the previous finding). Drop a lead-in like \"Diagnosis\" / \"Impression\". If nothing was dictated for the diagnosis, leave it empty — do not infer one.",
     "\"slash\" between two words becomes \"/\" with no spaces, keeping both words.",
   ],
 
@@ -83,4 +92,11 @@ export const fnac: ReportType = {
   standardPhrases: STANDARD_PHRASES,
   // No normalFill: FNAC has no single normal report.
   requireDictated: ["diagnosis"],
+
+  // "Satisfactory for evaluation." begins Microscopy (FNAC has one occurrence).
+  orderedSentenceHeadings: [{ phrase: "satisfactory for evaluation", sections: ["microscopy"] }],
+  // Category numbers shown in Roman numerals ("TBSRTC category two" → "… Category II").
+  categoryRomanNumerals: true,
+  // The case label comes from the Specimen line ("FNAC thyroid nodule right lobe").
+  labelSection: "specimen",
 };
