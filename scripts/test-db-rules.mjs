@@ -313,22 +313,37 @@ await test("archived cases are left out of the lab's weekly accuracy counts", as
   await as(id.docA, "select public.set_case_archived($1, false)", [id.caseA]);
 });
 
-console.log("Rapid-fire: cases without a number");
-await test("a rapid case may have no number; many un-numbered cases coexist; it can't be sent until a number is added", async () => {
-  const mk = (heard) =>
-    as(id.docA, "select public.create_rapid_case_from_dictation($1, $2, $3, $4, '[]'::jsonb, '[]'::jsonb, 'histopathology') as id", [
-      id.labA, null, heard, null,
+console.log("Cases without a number (both flows use create_rapid_case_from_dictation)");
+await test("a case may have no number; many coexist; each keeps its own text; blocked until a number is added; duplicate still caught", async () => {
+  const sec = (key, text) => ({
+    section_key: key, expected_text: "", text, raw_transcript: text, check_source: text,
+    suggestions: [], auto_changes: [], ai_flags: [], check_issues: [], needs_review: false,
+  });
+  // Both the normal (confirm-new) and rapid flows create an un-numbered case
+  // through this same function, so testing it covers both.
+  const mk = (heard, clinical) =>
+    as(id.docA, "select public.create_rapid_case_from_dictation($1, $2, $3, $4, $5::jsonb, '[]'::jsonb, 'histopathology') as id", [
+      id.labA, null, heard, null, JSON.stringify([sec("clinical_details", clinical), sec("diagnosis", "Benign.")]),
     ]);
-  const a = (await mk(null))[0].id;
-  const b = (await mk("B3050/26"))[0].id; // a duplicate the server kept out: number null, heard kept
-  const rows = (await db.query("select biopsy_no, heard_biopsy_no from public.cases where id in ($1, $2)", [a, b])).rows;
+  // Two un-numbered cases recorded back to back, with DIFFERENT text.
+  const a = (await mk(null, "Case A swelling right arm."))[0].id;
+  const b = (await mk("B3050/26", "Case B lump left breast."))[0].id; // a duplicate the server kept out
+  const rows = (await db.query("select id, biopsy_no, heard_biopsy_no from public.cases where id in ($1, $2)", [a, b])).rows;
   assert.ok(rows.every((r) => r.biopsy_no === null), "both stored with no number");
-  assert.ok(rows.some((r) => r.heard_biopsy_no === "B3050/26"), "the heard number is kept for the duplicate");
+  assert.equal(rows.find((r) => r.id === b).heard_biopsy_no, "B3050/26", "the heard number is kept for the duplicate");
+  // Each case keeps ONLY its own text — nothing merges between them.
+  const textOf = async (kase) =>
+    (await db.query("select text from public.case_sections where case_id = $1 and section_key = 'clinical_details'", [kase])).rows[0].text;
+  assert.ok(/Case A/.test(await textOf(a)) && !/Case B/.test(await textOf(a)), "A keeps only A's text");
+  assert.ok(/Case B/.test(await textOf(b)) && !/Case A/.test(await textOf(b)), "B keeps only B's text");
   // report_blockers stops it going out until a number is added.
   assert.match((await as(id.docA, "select public.report_blockers($1) as b", [a]))[0].b, /biopsy number/i);
-  await db.exec(`update public.cases set biopsy_no = 'B9001/26' where id = '${a}'`);
+  // The doctor adds a free number: the block clears.
+  await as(id.docA, "update public.cases set biopsy_no = 'B9001/26', heard_biopsy_no = null where id = $1", [a]);
   const after = (await as(id.docA, "select public.report_blockers($1) as b", [a]))[0].b;
   assert.ok(after === null || !/biopsy number/i.test(after), "number blocker clears once a number is added");
+  // A duplicate number is still caught: case B can't take the number A now has.
+  assert.ok(await refused(id.docA, "update public.cases set biopsy_no = 'B9001/26' where id = $1", [b]), "a duplicate number is rejected");
 });
 
 console.log("Invites, welcome and deactivated members");

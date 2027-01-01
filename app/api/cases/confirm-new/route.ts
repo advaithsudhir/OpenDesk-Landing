@@ -7,7 +7,10 @@
 // }
 // Creates the case, fills its sections (history 'dictation', plus
 // 'manual_edit' for each correction), saves the "Not placed" text and sets
-// the status. Refuses an empty or duplicate biopsy number.
+// the status. A duplicate number is refused. An EMPTY number is allowed: the
+// case is created un-numbered (flagged "Number missing"), exactly like a
+// rapid-fire case, so a dictation with no clear number is never lost — the
+// doctor adds the number on the case page before the report can go out.
 
 import { NextResponse } from "next/server";
 import * as z from "zod/v4";
@@ -37,16 +40,18 @@ export async function POST(request: Request) {
     if (!draft) throw new HttpError(400, "This draft is invalid or has expired. Please dictate again.");
 
     const biopsyNo = body.biopsy_no.trim();
-    if (!biopsyNo) throw new HttpError(400, "A biopsy number is required.");
-
     const reportType = draft.report_type ?? "histopathology";
-    const { count } = await supabase
-      .from("cases")
-      .select("id", { count: "exact", head: true })
-      .eq("lab_id", draft.lab_id)
-      .eq("report_type", reportType)
-      .eq("biopsy_no", biopsyNo);
-    if ((count ?? 0) > 0) throw new HttpError(409, `${biopsyNo} already exists.`);
+    // A number, if given, must not already be used. No number is allowed — the
+    // case is created un-numbered and flagged (see below), never refused.
+    if (biopsyNo) {
+      const { count } = await supabase
+        .from("cases")
+        .select("id", { count: "exact", head: true })
+        .eq("lab_id", draft.lab_id)
+        .eq("report_type", reportType)
+        .eq("biopsy_no", biopsyNo);
+      if ((count ?? 0) > 0) throw new HttpError(409, `${biopsyNo} already exists.`);
+    }
 
     const corrections = (body.corrections ?? {}) as Record<string, string>;
     const dictated = new Set(draft.sections.map((s) => s.section_key));
@@ -64,20 +69,34 @@ export async function POST(request: Request) {
       ? cleanSpecimenLabel(body.specimen_label)
       : specimenLabelFrom(natureText);
 
-    const { data: caseId, error } = await supabase.rpc("create_case_from_dictation", {
-      p_lab_id: draft.lab_id,
-      p_biopsy_no: biopsyNo,
-      p_specimen_label: specimenLabel || null,
-      p_sections: toSectionPayload(draft.sections, corrections),
-      p_unplaced: draft.unassigned,
-      p_report_type: reportType,
-    });
+    const sectionPayload = toSectionPayload(draft.sections, corrections);
+    // With a number: the normal create (which requires one). Without: the
+    // rapid-fire create, which allows a NULL number — the case is kept,
+    // un-numbered and flagged, never dropped.
+    const { data: caseId, error } = biopsyNo
+      ? await supabase.rpc("create_case_from_dictation", {
+          p_lab_id: draft.lab_id,
+          p_biopsy_no: biopsyNo,
+          p_specimen_label: specimenLabel || null,
+          p_sections: sectionPayload,
+          p_unplaced: draft.unassigned,
+          p_report_type: reportType,
+        })
+      : await supabase.rpc("create_rapid_case_from_dictation", {
+          p_lab_id: draft.lab_id,
+          p_biopsy_no: null,
+          p_heard_biopsy_no: null,
+          p_specimen_label: specimenLabel || null,
+          p_sections: sectionPayload,
+          p_unplaced: draft.unassigned,
+          p_report_type: reportType,
+        });
     if (error) throw error;
 
     await attachDraftUsage(draft.draft_id, draft.lab_id, caseId as string);
 
     const { data: created } = await supabase.from("cases").select("id, status").eq("id", caseId).single();
-    return NextResponse.json({ case_id: caseId, status: created?.status ?? null });
+    return NextResponse.json({ case_id: caseId, status: created?.status ?? null, number_missing: !biopsyNo });
   } catch (err) {
     return errorResponse(err);
   }

@@ -697,6 +697,9 @@ export default function CaseView({
 
   const [copied, setCopied] = useState(false);
   const copyReportText = async () => {
+    if (!(caseInfo.biopsy_no ?? "").trim()) {
+      return setNotice(`Add the ${(rt.numberLabel ?? "biopsy number").toLowerCase()} before copying the report.`);
+    }
     const parts = reportSections(rt, Object.fromEntries(sections.map((x) => [x.section_key, x.text])), sectionLabels);
     if (!parts.length) return setNotice("There's no report text to copy yet.");
     const twoColumn = rt.reportLayout === "two_column";
@@ -1334,7 +1337,14 @@ export default function CaseView({
                     ? `Sent${lastSend ? ` ${new Date(lastSend.sent_at).toLocaleString()}` : ""}.`
                     : "Emails the report to the lab's report email.")}
           </p>
-          <button type="button" className={`${styles.textButton} ${styles.buttonBlock}`} style={{ width: "100%" }} onClick={copyReportText}>
+          <button
+            type="button"
+            className={`${styles.textButton} ${styles.buttonBlock}`}
+            style={{ width: "100%" }}
+            onClick={copyReportText}
+            disabled={!(caseInfo.biopsy_no ?? "").trim()}
+            title={!(caseInfo.biopsy_no ?? "").trim() ? `Add the ${(rt.numberLabel ?? "biopsy number").toLowerCase()} first.` : undefined}
+          >
             {copied ? "Copied ✓" : "Copy report"}
           </button>
           <button

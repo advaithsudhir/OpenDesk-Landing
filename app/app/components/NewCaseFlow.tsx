@@ -546,7 +546,12 @@ export function ConfirmSheet({
     }
   };
 
-  const canSave = !!trimmed && exists !== true && biopsyConfirmed && !saving;
+  // No number at all is allowed: the case is saved un-numbered and flagged
+  // "Number missing", to add on the case page before review — the dictation is
+  // never lost, and the doctor is never stuck on this screen. A number that IS
+  // typed must be confirmed and not a duplicate.
+  const numberProblem = !!trimmed && (exists === true || !biopsyConfirmed);
+  const canSave = !saving && !numberProblem;
 
   return (
     <Sheet
@@ -560,7 +565,7 @@ export function ConfirmSheet({
       }
       right={
         <button type="button" className={`${styles.textButton} ${styles.textButtonStrong}`} onClick={save} disabled={!canSave}>
-          {saving ? "Saving…" : "Save"}
+          {saving ? "Saving…" : trimmed ? "Save" : "Save without number"}
         </button>
       }
     >
@@ -598,7 +603,11 @@ export function ConfirmSheet({
             </button>
           </div>
         )}
-        {!trimmed &&<p className={`${styles.notice} ${styles.noticeAmber}`}>The biopsy number wasn&apos;t clear. Type it to save.</p>}
+        {!trimmed && (
+          <p className={`${styles.notice} ${styles.noticeAmber}`}>
+            The {(numberLabel ?? "number").toLowerCase()} wasn&apos;t heard. Type it above, or tap “Save without number” — the case is saved and flagged so you can add it on the case page before review.
+          </p>
+        )}
         {matches === false && (
           <p className={`${styles.notice} ${styles.noticeAmber}`}>This doesn&apos;t match the lab&apos;s biopsy number format. Check it before saving.</p>
         )}

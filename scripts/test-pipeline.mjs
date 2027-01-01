@@ -16,7 +16,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createClient } from "@supabase/supabase-js";
-import { fnac, histopathology, papSmear, peripheralSmear } from "../config/report-types/index.ts";
+import { fluidCytology, fnac, histopathology, papSmear, peripheralSmear } from "../config/report-types/index.ts";
 import { matchesPattern } from "../lib/pipeline/biopsy.ts";
 import { runPipeline } from "../lib/pipeline/pipeline.ts";
 import { buildSttTerms } from "../lib/pipeline/sttTerms.ts";
@@ -332,6 +332,95 @@ const CASES = [
       ["Platelets: adequate", /adequate/i.test(text(r, "platelets"))],
       ["Diagnosis keeps the qualifier as ONE finding (not split at the comma)", /microcytic hypochromic anaemia,?\s*likely iron deficiency/i.test(text(r, "diagnosis"))],
       ["Diagnosis is NOT numbered into two items", !/\b2\.\s/.test(text(r, "diagnosis"))],
+      ["nothing in Not placed", r.unassigned.length === 0],
+    ],
+  },
+
+  // ---- No-number dictations (one per report type) -------------------------
+  // The pipeline must return NO biopsy number (never a guess and never a number
+  // taken from the findings), so the case is created un-numbered and flagged.
+  {
+    name: "no-number histopathology: a measurement in the findings is not the case number",
+    reportType: histopathology,
+    transcript:
+      "Clinical details swelling over the right forearm. Skin biopsy. Received skin with soft tissue measuring " +
+      "three by two centimetres. Sections show a cyst lined by squamous epithelium. No atypia.",
+    checks: (r) => [
+      ["no biopsy number was read (none was said)", r.biopsy.number === null],
+      ["the measurement 3 × 2 cm stays in Macroscopy (not taken as a number)", /3 × 2 cm/.test(text(r, "macroscopy"))],
+      ["no section contains a guessed 'B…/…' number", r.sections.every((s) => !/\bB\d{2,5}\/\d{2}\b/i.test(s.text))],
+      ["nothing in Not placed", r.unassigned.length === 0],
+    ],
+  },
+  {
+    name: "no-number peripheral smear: nothing said is mistaken for a number",
+    reportType: peripheralSmear,
+    transcript:
+      "Red blood cells are normocytic and normochromic. Total count within normal limits. No abnormal cells seen. " +
+      "Platelets are adequate. Peripheral smear within normal limits.",
+    checks: (r) => [
+      ["no smear number was read (none was said)", r.biopsy.number === null],
+      ["nothing in Not placed", r.unassigned.length === 0],
+    ],
+  },
+  {
+    name: "no-number FNAC: 'TBSRTC category two' is not mistaken for the case number",
+    reportType: fnac,
+    transcript:
+      "FNAC thyroid nodule left lobe. Satisfactory for evaluation. Smears show benign follicular cells in a background " +
+      "of colloid. No atypia. Suggestive of colloid goitre. TBSRTC category two.",
+    checks: (r) => [
+      ["no FNAC number was read (none was said)", r.biopsy.number === null],
+      ["'category two' stays as the category (Category II), not a number", /TBSRTC Category II\b/.test(text(r, "diagnosis"))],
+      ["nothing in Not placed", r.unassigned.length === 0],
+    ],
+  },
+  {
+    name: "no-number Pap: the '2014' footer is not mistaken for the case number",
+    reportType: papSmear,
+    transcript:
+      "White discharge per vaginum. Cervical smear. Satisfactory for evaluation. Smear shows superficial and " +
+      "intermediate squamous cells. Satisfactory for evaluation. Negative for intraepithelial lesion or malignancy.",
+    checks: (r) => [
+      ["no Pap number was read (none was said)", r.biopsy.number === null],
+      ["diagnosis still ends with the Bethesda 2014 footer", /\(The Bethesda system 2014\)\s*$/.test(text(r, "diagnosis").trim())],
+      ["nothing in Not placed", r.unassigned.length === 0],
+    ],
+  },
+  {
+    name: "no-number fluid cytology: nothing said is mistaken for a number",
+    reportType: fluidCytology,
+    transcript:
+      "Pleural fluid received. Smears show reactive mesothelial cells and lymphocytes. No atypical or malignant cells seen. " +
+      "Negative for malignancy.",
+    checks: (r) => [
+      ["no fluid number was read (none was said)", r.biopsy.number === null],
+      ["nothing in Not placed", r.unassigned.length === 0],
+    ],
+  },
+
+  // ---- A number said LATE is still picked up and taken out of the text ----
+  {
+    name: "late-number histopathology: '…that's B910 slash 26' at the end is picked up and removed",
+    reportType: histopathology,
+    transcript:
+      "Clinical details psoriasis. Skin biopsy. Sections show epidermis with parakeratosis and regular acanthosis. " +
+      "Psoriasiform dermatitis. That's B910 slash 26.",
+    checks: (r) => [
+      ["the late number B910/26 is picked up", r.biopsy.number === "B910/26"],
+      ["the number words are removed from every section", r.sections.every((s) => !/\b910\b/.test(s.text) && !/B910/i.test(s.text))],
+      ["nothing in Not placed", r.unassigned.length === 0],
+    ],
+  },
+  {
+    name: "late-number smear: 'PBF nine one zero slash twenty six' at the end is picked up and removed",
+    reportType: peripheralSmear,
+    transcript:
+      "Red blood cells are normocytic and normochromic. Platelets are adequate. Peripheral smear within normal limits. " +
+      "P B F nine one zero slash twenty six.",
+    checks: (r) => [
+      ["the late number PBF 910/26 is picked up", r.biopsy.number === "PBF 910/26"],
+      ["the number words are removed from every section", r.sections.every((s) => !/\b910\b/.test(s.text))],
       ["nothing in Not placed", r.unassigned.length === 0],
     ],
   },

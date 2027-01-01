@@ -26,6 +26,16 @@ function statusLine(c: CaseRow): { text: string; className: string } {
   if (c.approved_at && c.status !== "sent") {
     return { text: `Done ${formatTime(c.approved_at)}`, className: styles.green };
   }
+  // No number yet: it can't be reviewed or sent until the doctor adds one.
+  // (A case with no number is never sent/done, so this takes priority.)
+  if (!(c.biopsy_no ?? "").trim()) {
+    return {
+      text: c.heard_biopsy_no
+        ? `Heard ${c.heard_biopsy_no} – already used; add a number`
+        : "Number missing – add it before review",
+      className: styles.amber,
+    };
+  }
   switch (c.status) {
     case "sent":
       return { text: c.sent_at ? `Sent ${formatTime(c.sent_at)}` : "Sent", className: styles.green };
