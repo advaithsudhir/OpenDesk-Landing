@@ -69,6 +69,8 @@ type CaseInfo = {
   is_test?: boolean;
   /** Archived: hidden from the list, not counted, not sendable (after migration 20261222). */
   archived?: boolean;
+  /** Took an auto number the doctor hasn't confirmed yet (after migration 20270104). */
+  auto_numbered?: boolean;
 };
 
 const STATUS_CLASS: Record<string, string> = {
@@ -669,6 +671,23 @@ export default function CaseView({
     }
   };
 
+  // Confirm an auto-assigned number without changing it (clears the "check" mark).
+  const [confirmingNumber, setConfirmingNumber] = useState(false);
+  const [showNumberEdit, setShowNumberEdit] = useState(false);
+  const confirmAutoNumber = async () => {
+    setConfirmingNumber(true);
+    setError(null);
+    try {
+      await sendJson(`/api/cases/${caseInfo.id}/confirm-number`, "POST", {});
+      setNotice("Number confirmed.");
+      router.refresh();
+    } catch (err) {
+      fail(err);
+    } finally {
+      setConfirmingNumber(false);
+    }
+  };
+
   const keepAllAndApprove = async () => {
     setBusy("keep-all");
     setError(null);
@@ -1034,7 +1053,49 @@ export default function CaseView({
               </div>
               <div className={styles.muted} style={{ marginTop: 6 }}>{rt.numberLabel ?? "Biopsy number"}</div>
               {caseInfo.biopsy_no ? (
-                <div style={{ fontSize: 22, fontWeight: 700 }}>{caseInfo.biopsy_no}</div>
+                <>
+                  <div style={{ fontSize: 22, fontWeight: 700 }}>{caseInfo.biopsy_no}</div>
+                  {caseInfo.auto_numbered && !isDone && (
+                    <div className={`${styles.notice} ${styles.noticeAmber}`} style={{ marginTop: 6, textAlign: "left" }}>
+                      <p style={{ margin: "0 0 2px", fontWeight: 600 }}>Auto-numbered – check this number.</p>
+                      <p style={{ margin: "0 0 8px", fontSize: 13 }}>
+                        This number was assigned in order while you dictated. Check it against your slide, then confirm — or change it if it&apos;s wrong. Approving or marking it done also confirms it.
+                      </p>
+                      {canReview && !showNumberEdit && (
+                        <div style={{ display: "flex", gap: 8 }}>
+                          <button type="button" className={`${styles.button} ${styles.buttonSmall}`} disabled={confirmingNumber} onClick={confirmAutoNumber}>
+                            {confirmingNumber ? "Confirming…" : `Confirm ${caseInfo.biopsy_no}`}
+                          </button>
+                          <button
+                            type="button"
+                            className={`${styles.button} ${styles.buttonSmall} ${styles.buttonQuiet}`}
+                            onClick={() => { setNumberInput(caseInfo.biopsy_no ?? ""); setShowNumberEdit(true); }}
+                          >
+                            Change number
+                          </button>
+                        </div>
+                      )}
+                      {canReview && showNumberEdit && (
+                        <div style={{ display: "flex", gap: 8 }}>
+                          <input
+                            className={styles.biopsyInput}
+                            style={{ margin: 0 }}
+                            value={numberInput}
+                            onChange={(e) => setNumberInput(e.target.value.toUpperCase())}
+                            placeholder={rt.numberHint ? `Type it (${rt.numberHint})` : "Type it"}
+                            autoCapitalize="characters"
+                            autoCorrect="off"
+                            spellCheck={false}
+                            aria-label={rt.numberLabel ?? "Biopsy number"}
+                          />
+                          <button type="button" className={`${styles.button} ${styles.buttonSmall}`} disabled={savingNumber || !numberInput.trim()} onClick={saveNumber}>
+                            {savingNumber ? "Saving…" : "Save"}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
               ) : (
                 <div className={`${styles.notice} ${styles.noticeAmber}`} style={{ marginTop: 4, textAlign: "left" }}>
                   <p style={{ margin: "0 0 2px", fontWeight: 600 }}>

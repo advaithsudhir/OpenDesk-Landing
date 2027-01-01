@@ -1008,6 +1008,30 @@ button.row {
   font-variant-numeric: tabular-nums;
 }
 
+/* "Now recording: FN 906" banner during an auto-numbered run. */
+.nowRecording {
+  display: grid;
+  gap: 8px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--card);
+  text-align: center;
+}
+.nowRecordingLabel {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted, #667);
+}
+.nowRecordingNumber {
+  font-size: 40px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
 .fieldRow {
   display: flex;
   align-items: center;

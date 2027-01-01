@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { expandStartingNumbers, nextNumber, numberAt } from "@/lib/app/autoNumber";
 import { ApiError, sendAudio, sendJson, type ApiSection, type Unassigned } from "@/lib/app/api";
 import { getReportType, isBold, sectionLabel } from "@/config/report-types";
 import { cleanSpecimenLabel, SPECIMEN_LABEL_MAX, specimenLabelFrom } from "@/lib/pipeline/specimen";
@@ -186,8 +187,11 @@ export default function NewCaseFlow({
 }) {
   const router = useRouter();
   const types = reportTypes && reportTypes.length ? reportTypes : [{ id: "histopathology", name: "Histopathology" }];
-  const [stage, setStage] = useState<"pick" | "recording" | "processing" | "confirm">(
-    pickFirst && types.length >= 2 ? "pick" : "recording"
+  // Hold-to-talk is a single quick dictation — no type picker, no auto-numbering.
+  // Tapping + goes through the picker (multi-type) or straight to the optional
+  // "Starting number" setup (single-type).
+  const [stage, setStage] = useState<"pick" | "setup" | "recording" | "processing" | "confirm">(
+    !pickFirst ? "recording" : types.length >= 2 ? "pick" : "setup"
   );
   const [chosenType, setChosenType] = useState<string>(
     defaultType && types.some((t) => t.id === defaultType) ? defaultType : types[0].id
@@ -206,15 +210,28 @@ export default function NewCaseFlow({
   const jobSeq = useRef(0);
   const typeName = useCallback((id: string) => types.find((t) => t.id === id)?.name ?? id, [types]);
 
-  const queueRef = useRef<RapidQueue<{ blob: Blob; reportType: string }, RapidCreateResult> | null>(null);
+  // --- Auto-numbering -----------------------------------------------------
+  // The doctor can set a starting number (or a range / list) on the setup
+  // screen. `autoList` is the ordered numbers; `autoUsed` is how many recordings
+  // have taken one. The number shown for the next recording is numberAt(list,
+  // used); it is passed to rapid-new, where a spoken number still overrides it.
+  // An empty list means auto-numbering is off — the flow behaves exactly as
+  // before (a single case goes to the confirm screen).
+  const [autoList, setAutoList] = useState<string[]>([]);
+  const [autoUsed, setAutoUsed] = useState(0);
+  const autoActive = autoList.length > 0;
+  const currentAutoNumber = autoActive ? numberAt(autoList, autoUsed) : null;
+
+  const queueRef = useRef<RapidQueue<{ blob: Blob; reportType: string; autoNo: string | null }, RapidCreateResult> | null>(null);
   const getQueue = () => {
     if (!queueRef.current) {
-      queueRef.current = new RapidQueue<{ blob: Blob; reportType: string }, RapidCreateResult>(
-        async (id, { blob, reportType }) => {
+      queueRef.current = new RapidQueue<{ blob: Blob; reportType: string; autoNo: string | null }, RapidCreateResult>(
+        async (id, { blob, reportType, autoNo }) => {
           // Each job uses only its own audio: a fresh draft, then its own case.
           const d = await sendAudio<Draft>("/api/cases/dictate-new", { report_type: reportType }, blob);
-          setJobs((js) => js.map((j) => (j.id === id ? { ...j, heardNumber: d.biopsy.number ?? null } : j)));
-          return await sendJson<RapidCreateResult>("/api/cases/rapid-new", "POST", { draft_token: d.draft_token });
+          setJobs((js) => js.map((j) => (j.id === id ? { ...j, heardNumber: d.biopsy.number ?? j.heardNumber } : j)));
+          // The auto number goes along; a spoken number in the dictation wins.
+          return await sendJson<RapidCreateResult>("/api/cases/rapid-new", "POST", { draft_token: d.draft_token, auto_no: autoNo });
           // The recording is dropped here: nothing else holds a reference to it.
         },
         {
@@ -229,7 +246,15 @@ export default function NewCaseFlow({
               js.map((j) => {
                 if (j.id !== id) return j;
                 const o = rapidOutcome(result);
-                return { ...j, status: o.status, note: o.note, caseId: result.case_id, heardNumber: o.heardNumber ?? j.heardNumber };
+                return {
+                  ...j,
+                  status: o.status,
+                  note: o.note,
+                  caseId: result.case_id,
+                  heardNumber: o.heardNumber ?? j.heardNumber,
+                  autoNumbered: o.autoNumbered,
+                  specimenLabel: result.specimen_label ?? j.specimenLabel,
+                };
               })
             ),
           onError: (id, err) =>
@@ -246,11 +271,23 @@ export default function NewCaseFlow({
     return queueRef.current;
   };
 
-  const enqueue = (blob: Blob, reportType: string) => {
+  const enqueue = (blob: Blob, reportType: string, autoNo: string | null) => {
     const index = (jobSeq.current += 1);
     const id = `job-${index}-${Date.now()}`;
-    setJobs((js) => [...js, { id, index, reportType, caseId: null, heardNumber: null, status: "pending", note: null, error: null }]);
-    getQueue().add(id, { blob, reportType });
+    setJobs((js) => [
+      ...js,
+      { id, index, reportType, caseId: null, heardNumber: null, autoNumber: autoNo, autoNumbered: false, specimenLabel: null, status: "pending", note: null, error: null },
+    ]);
+    getQueue().add(id, { blob, reportType, autoNo });
+  };
+
+  // Take the next auto number for this recording (null when auto-numbering is
+  // off) and advance the counter so the following recording gets the one after.
+  const takeAutoNumber = (): string | null => {
+    if (!autoActive) return null;
+    const n = numberAt(autoList, autoUsed);
+    setAutoUsed((u) => u + 1);
+    return n;
   };
 
   // "Next case": hand this recording over and keep recording (the sheet
@@ -258,14 +295,14 @@ export default function NewCaseFlow({
   // afterwards only affects the next case, never one already recorded.
   const onNext = (audio: Blob) => {
     setRapid(true);
-    enqueue(audio, chosenType);
+    enqueue(audio, chosenType, takeAutoNumber());
   };
 
-  // Stop. In a run: send the last recording and show the session list. Single
-  // case (Next never tapped): process → confirm, exactly as before.
+  // Stop. In a run (or auto-numbering a single case): send the last recording
+  // and show the session list. Otherwise: process → confirm, exactly as before.
   const onStop = (audio: Blob) => {
-    if (rapid) {
-      enqueue(audio, chosenType);
+    if (rapid || autoActive) {
+      enqueue(audio, chosenType, takeAutoNumber());
       setRunEnded(true);
     } else {
       void process(audio);
@@ -333,8 +370,26 @@ export default function NewCaseFlow({
         lastUsed={defaultType}
         onPick={(id) => {
           setChosenType(id);
+          setStage("setup");
+        }}
+        onClose={onClose}
+      />
+    );
+  }
+  if (stage === "setup") {
+    return (
+      <StartingNumberSheet
+        labId={labId}
+        reportType={chosenType}
+        reportTypeName={typeName(chosenType)}
+        onStart={(value) => {
+          const list = expandStartingNumbers(value, null);
+          setAutoList(list);
+          setAutoUsed(0);
+          if (list.length) setRapid(true); // auto-numbering runs as a back-to-back session
           setStage("recording");
         }}
+        onBack={types.length >= 2 ? () => setStage("pick") : undefined}
         onClose={onClose}
       />
     );
@@ -358,9 +413,9 @@ export default function NewCaseFlow({
   return (
     <>
       <RecordingSheet
-        title={rapid ? "Back-to-back cases" : "New case"}
+        title={rapid || autoActive ? "Back-to-back cases" : "New case"}
         topSlot={
-          rapid ? (
+          rapid || autoActive ? (
             <RapidRunHeader
               caseNumber={jobs.length + 1}
               types={types}
@@ -370,12 +425,18 @@ export default function NewCaseFlow({
               jobs={jobs}
               summary={summary}
               atCap={atCap}
+              autoNumber={currentAutoNumber}
+              onSkip={() => setAutoUsed((u) => u + 1)}
+              onSetStart={(value) => {
+                setAutoList(expandStartingNumbers(value, null));
+                setAutoUsed(0);
+              }}
             />
           ) : (
             <TypeSwitch types={types} value={chosenType} onChange={setChosenType} />
           )
         }
-        onCancel={rapid ? () => setRunEnded(true) : onClose}
+        onCancel={rapid || autoActive ? () => (jobs.length === 0 ? onClose() : setRunEnded(true)) : onClose}
         onDone={(audio) => onStop(audio)}
         onNext={(audio) => onNext(audio)}
         nextDisabled={atCap}
@@ -779,7 +840,9 @@ function RapidJobRow({
 }) {
   const [label, cls] = RAPID_STATUS[job.status];
   const inFlight = job.status === "pending" || job.status === "processing";
-  const title = job.heardNumber ? job.heardNumber : inFlight ? "listening…" : "number not heard";
+  // Prefer the stored/heard number, then the auto number shown while it uploads.
+  const num = job.heardNumber ?? job.autoNumber ?? (inFlight ? "listening…" : "number not heard");
+  const title = job.specimenLabel ? `${num} – ${job.specimenLabel}` : num;
   const sub = [typeName(job.reportType), job.note, job.error].filter(Boolean).join(" · ");
   const body = (
     <>
@@ -814,6 +877,166 @@ function RapidJobRow({
 
 type RapidSummary = ReturnType<typeof rapidSummary>;
 
+/**
+ * The big "Now recording: FN 906" banner shown while auto-numbering is on, with
+ * Skip (move to the next number) and Edit (change the number from here on). A
+ * number spoken in the dictation still overrides this.
+ */
+function NowRecording({ number, onSkip, onSetStart }: { number: string; onSkip: () => void; onSetStart: (value: string) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(number);
+  if (editing) {
+    return (
+      <div className={styles.nowRecording}>
+        <label htmlFor="auto-edit" className={styles.hint} style={{ margin: 0 }}>
+          Number from here on
+        </label>
+        <input
+          id="auto-edit"
+          className={styles.biopsyInput}
+          value={value}
+          onChange={(e) => setValue(e.target.value.toUpperCase())}
+          inputMode="text"
+          autoCapitalize="characters"
+          autoCorrect="off"
+          spellCheck={false}
+          autoFocus
+        />
+        <div style={{ display: "flex", gap: 8 }}>
+          <button
+            type="button"
+            className={`${styles.button} ${styles.buttonSmall}`}
+            onClick={() => {
+              onSetStart(value.trim());
+              setEditing(false);
+            }}
+          >
+            Save
+          </button>
+          <button type="button" className={`${styles.textButton}`} onClick={() => { setValue(number); setEditing(false); }}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className={styles.nowRecording}>
+      <div className={styles.nowRecordingLabel}>Now recording</div>
+      <div className={styles.nowRecordingNumber}>{number}</div>
+      <div style={{ display: "flex", gap: 8 }}>
+        <button type="button" className={`${styles.button} ${styles.buttonSmall}`} onClick={onSkip}>
+          Skip
+        </button>
+        <button type="button" className={`${styles.button} ${styles.buttonSmall}`} onClick={() => { setValue(number); setEditing(true); }}>
+          Edit
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The optional "Starting number" screen, shown after the type is picked. It is
+ * pre-filled with the number after this type's last case in the lab, so it is
+ * usually one tap to start. The doctor can also paste a range ("FN 905–912") or
+ * a list ("905, 907, 910"). Leaving it empty records without numbering, exactly
+ * as before — the numbers are added later.
+ */
+function StartingNumberSheet({
+  labId,
+  reportType,
+  reportTypeName,
+  onStart,
+  onBack,
+  onClose,
+}: {
+  labId: string;
+  reportType: string;
+  reportTypeName: string;
+  onStart: (value: string) => void;
+  onBack?: () => void;
+  onClose: () => void;
+}) {
+  const [value, setValue] = useState("");
+  const [loading, setLoading] = useState(true);
+  // Prefill with the number after the lab's last case of this type.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data } = await createClient()
+          .from("cases")
+          .select("biopsy_no")
+          .eq("lab_id", labId)
+          .eq("report_type", reportType)
+          .not("biopsy_no", "is", null)
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        const last = (data?.biopsy_no as string | null) ?? null;
+        const next = last ? nextNumber(last) : null;
+        if (!cancelled && next) setValue(next);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [labId, reportType]);
+
+  const preview = useMemo(() => expandStartingNumbers(value, null), [value]);
+
+  return (
+    <Sheet
+      title="New case"
+      onEscape={onClose}
+      left={
+        <button type="button" className={styles.textButton} onClick={onBack ?? onClose}>
+          {onBack ? "Back" : "Cancel"}
+        </button>
+      }
+    >
+      <p className={styles.typeQuestion} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+        <TypeIcon id={reportType} /> {reportTypeName}
+      </p>
+      <label htmlFor="start-no" className={styles.groupLabel} style={{ marginTop: 4 }}>
+        Starting number <span className={styles.hint}>(optional)</span>
+      </label>
+      <input
+        id="start-no"
+        className={styles.biopsyInput}
+        value={value}
+        onChange={(e) => setValue(e.target.value.toUpperCase())}
+        placeholder={loading ? "Loading…" : "Leave empty to add numbers later"}
+        inputMode="text"
+        autoCapitalize="characters"
+        autoCorrect="off"
+        spellCheck={false}
+      />
+      <p className={styles.hint} style={{ margin: "6px 4px 0" }}>
+        Each recording takes the next number. Paste a range (FN 905–912) or a list (905, 907, 910). A number you
+        say in the dictation always wins.
+      </p>
+      {preview.length > 0 && (
+        <p className={styles.hint} style={{ margin: "8px 4px 0" }}>
+          Starts at <strong>{preview[0]}</strong>
+          {preview.length > 1 ? `, then ${preview.slice(1, 4).join(", ")}${preview.length > 4 ? "…" : ""}` : ", then counts up"}
+        </p>
+      )}
+      <button
+        type="button"
+        className={`${styles.button} ${styles.buttonBlock}`}
+        style={{ marginTop: 20 }}
+        onClick={() => onStart(value.trim())}
+      >
+        {preview.length > 0 ? "Start recording" : "Record without numbering"}
+      </button>
+    </Sheet>
+  );
+}
+
 /** Shown above the recorder during a run: where the doctor is, and progress. */
 function RapidRunHeader({
   caseNumber,
@@ -824,6 +1047,9 @@ function RapidRunHeader({
   jobs,
   summary,
   atCap,
+  autoNumber,
+  onSkip,
+  onSetStart,
 }: {
   caseNumber: number;
   types: PickerType[];
@@ -833,12 +1059,19 @@ function RapidRunHeader({
   jobs: RapidJob[];
   summary: RapidSummary;
   atCap: boolean;
+  /** The auto number for the recording in progress, or null when off. */
+  autoNumber: string | null;
+  /** Move past this number to the next without recording it. */
+  onSkip: () => void;
+  /** Change the number for this (and following) recordings. */
+  onSetStart: (value: string) => void;
 }) {
   return (
     <div style={{ display: "grid", gap: 8 }}>
       <div style={{ fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 6 }}>
         <TypeIcon id={chosenType} /> Case {caseNumber} · {typeName(chosenType)}
       </div>
+      {autoNumber && <NowRecording number={autoNumber} onSkip={onSkip} onSetStart={onSetStart} />}
       {/* Change the type for THIS (next) case only — cases already recorded keep theirs. */}
       <TypeSwitch types={types} value={chosenType} onChange={onChangeType} />
       {atCap && <p className={styles.hint} style={{ margin: 0 }}>20-case limit reached — tap Stop to finish this run.</p>}

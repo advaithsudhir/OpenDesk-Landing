@@ -21,12 +21,23 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const number = parsed.data.biopsy_no.trim();
     if (!number) throw new HttpError(400, "A biopsy number is required.");
 
-    const { data, error } = await supabase
+    // Setting or correcting the number also confirms it (clears the auto-number
+    // "check" mark). auto_numbered exists after migration 20270104; on a
+    // pre-migration database the update drops it and retries without it.
+    let { data, error } = await supabase
       .from("cases")
-      .update({ biopsy_no: number, heard_biopsy_no: null })
+      .update({ biopsy_no: number, heard_biopsy_no: null, auto_numbered: false })
       .eq("id", id)
       .select("id")
       .maybeSingle();
+    if (error && /auto_numbered/.test(error.message ?? "")) {
+      ({ data, error } = await supabase
+        .from("cases")
+        .update({ biopsy_no: number, heard_biopsy_no: null })
+        .eq("id", id)
+        .select("id")
+        .maybeSingle());
+    }
     if (error) throw error; // 23505 (duplicate) -> errorResponse maps to 409
     if (!data) throw new HttpError(404, "Case not found, or it can no longer be edited.");
     return NextResponse.json({ ok: true, biopsy_no: number });
