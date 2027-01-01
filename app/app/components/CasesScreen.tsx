@@ -36,6 +36,11 @@ function statusLine(c: CaseRow): { text: string; className: string } {
       className: styles.amber,
     };
   }
+  // Took an auto number the doctor hasn't confirmed yet: prompt a check. It is
+  // still ready to review — opening and confirming (or approving) clears this.
+  if (c.autoNumbered) {
+    return { text: "Auto-numbered – check", className: styles.amber };
+  }
   switch (c.status) {
     case "sent":
       return { text: c.sent_at ? `Sent ${formatTime(c.sent_at)}` : "Sent", className: styles.green };

@@ -21,6 +21,8 @@ export type CaseRow = {
   is_test: boolean;
   /** Archived: hidden from the list, not counted, not sendable. */
   archived: boolean;
+  /** Took an auto number the doctor hasn't confirmed yet ("Auto-numbered – check"). */
+  autoNumbered?: boolean;
   /** Pending suggestions across the case's sections (0 = nothing to review). */
   toReview: number;
 };
@@ -59,6 +61,7 @@ export async function loadCaseRows(
     approved_at: c.approved_at ?? null,
     is_test: !!c.is_test,
     archived: !!c.archived,
+    autoNumbered: !!c.auto_numbered,
     toReview: c.to_review ?? 0,
   }));
   return { cases, failed: !!error };
@@ -75,6 +78,7 @@ type RpcRow = {
   approved_at: string | null;
   is_test: boolean | null;
   archived: boolean | null;
+  auto_numbered: boolean | null;
   filled: number | null;
   total: number | null;
   to_review: number | null;
@@ -111,6 +115,7 @@ async function loadCaseRowsEmbed(
       approved_at: (c.approved_at as string | null) ?? null,
       is_test: !!c.is_test,
       archived: !!c.archived,
+      autoNumbered: !!(c.auto_numbered as boolean | null),
       toReview: sections.reduce((n, s) => n + (Array.isArray(s.suggestions) ? s.suggestions.length : 0), 0),
     };
   });

@@ -31,6 +31,7 @@ import { wordAlternatives } from "../lib/app/wordAlternatives.ts";
 import { scoreSection, scoreLab } from "../lib/eval/rerunScore.ts";
 import { textKeyterms } from "../lib/pipeline/labLearning.ts";
 import { RapidQueue, rapidOutcome, rapidSummary, RAPID_MAX_CASES } from "../lib/app/rapidFire.ts";
+import { parseNumberParts, nextNumber, expandStartingNumbers, numberAt, chooseNumber } from "../lib/app/autoNumber.ts";
 import { hasCriticalTerm, introducesFinding, isCriticalSuggestion } from "../lib/pipeline/criticalTerms.ts";
 import { keepAllAsSaid } from "../lib/pipeline/suggestionService.ts";
 import { DISCARD_QUESTION, leavesPage, listUrlFor } from "../lib/app/navState.ts";
@@ -2259,6 +2260,75 @@ await testAsync("never runs more than the concurrency limit at once", async () =
   for (let n = 0; n < 9; n++) q.add("j" + n, {});
   await q.whenIdle();
   assert.ok(peak <= 3, `peak concurrency was ${peak}`);
+});
+
+/* ------------------------------------------------------------------ */
+console.log("Auto-numbering (back-to-back runs)");
+test("parses every number format, keeping the running part", () => {
+  // Year after a slash: running number is before the slash.
+  assert.deepEqual(parseNumberParts("A100/26"), { prefix: "A", seq: 100, width: 3, suffix: "/26" });
+  assert.deepEqual(parseNumberParts("FN 905/26"), { prefix: "FN ", seq: 905, width: 3, suffix: "/26" });
+  assert.deepEqual(parseNumberParts("PBF 361/26"), { prefix: "PBF ", seq: 361, width: 3, suffix: "/26" });
+  // Cytology: year in the prefix, running number last.
+  assert.deepEqual(parseNumberParts("C26-582"), { prefix: "C26-", seq: 582, width: 3, suffix: "" });
+  // Bare number.
+  assert.deepEqual(parseNumberParts("906"), { prefix: "", seq: 906, width: 3, suffix: "" });
+  assert.equal(parseNumberParts("no digits here"), null);
+  assert.equal(parseNumberParts(""), null);
+});
+test("next number keeps prefix, width and year and carries over", () => {
+  assert.equal(nextNumber("A100/26"), "A101/26");
+  assert.equal(nextNumber("FN 905/26"), "FN 906/26");
+  assert.equal(nextNumber("C26-582"), "C26-583");
+  assert.equal(nextNumber("PBF 009/26"), "PBF 010/26"); // zero-padding kept
+  assert.equal(nextNumber("99"), "100"); // grows when it has to
+  assert.equal(nextNumber("not a number"), null);
+});
+test("a single starting number expands to itself and counts up from there", () => {
+  const list = expandStartingNumbers("FN 906/26");
+  assert.deepEqual(list, ["FN 906/26"]);
+  assert.equal(numberAt(list, 0), "FN 906/26");
+  assert.equal(numberAt(list, 1), "FN 907/26");
+  assert.equal(numberAt(list, 4), "FN 910/26");
+});
+test("a range expands inclusively (en dash, hyphen or 'to')", () => {
+  assert.deepEqual(expandStartingNumbers("FN 905–908"), ["FN 905", "FN 906", "FN 907", "FN 908"]);
+  assert.deepEqual(expandStartingNumbers("FN 905 - 907"), ["FN 905", "FN 906", "FN 907"]);
+  assert.deepEqual(expandStartingNumbers("FN 905 to 906"), ["FN 905", "FN 906"]);
+  // A bare end inherits the start's prefix; a matching template fills the year.
+  assert.deepEqual(expandStartingNumbers("FN 905–907", "FN 198/26"), ["FN 905/26", "FN 906/26", "FN 907/26"]);
+});
+test("a comma list keeps exactly those numbers, inheriting a template's prefix/year", () => {
+  assert.deepEqual(expandStartingNumbers("905, 907, 910", "FN 198/26"), ["FN 905/26", "FN 907/26", "FN 910/26"]);
+  assert.deepEqual(expandStartingNumbers("FN 905/26, FN 909/26"), ["FN 905/26", "FN 909/26"]);
+  // After an explicit list is used up, counting continues from the last entry.
+  const list = expandStartingNumbers("905, 907, 910", "FN 198/26");
+  assert.equal(numberAt(list, 0), "FN 905/26");
+  assert.equal(numberAt(list, 2), "FN 910/26");
+  assert.equal(numberAt(list, 3), "FN 911/26");
+});
+test("a lone hyphen inside a cytology number is not read as a range", () => {
+  assert.deepEqual(expandStartingNumbers("C26-582"), ["C26-582"]);
+  assert.equal(numberAt(expandStartingNumbers("C26-582"), 1), "C26-583");
+});
+test("an empty start means auto-numbering is off (no numbers at all)", () => {
+  assert.deepEqual(expandStartingNumbers(""), []);
+  assert.deepEqual(expandStartingNumbers("   "), []);
+  assert.equal(numberAt([], 0), null);
+});
+test("numberAt runs a plain sequence for the whole run", () => {
+  const list = expandStartingNumbers("C26-100", "C26-099");
+  assert.deepEqual([0, 1, 2, 3].map((i) => numberAt(list, i)), ["C26-100", "C26-101", "C26-102", "C26-103"]);
+});
+test("a spoken number always overrides the auto number (and needs no check)", () => {
+  // Spoke a number: it wins, not flagged to check.
+  assert.deepEqual(chooseNumber("FN 910/26", "FN 906/26"), { number: "FN 910/26", autoNumbered: false });
+  // No spoken number: the auto number is used and flagged to check.
+  assert.deepEqual(chooseNumber(null, "FN 906/26"), { number: "FN 906/26", autoNumbered: true });
+  assert.deepEqual(chooseNumber("   ", "FN 906/26"), { number: "FN 906/26", autoNumbered: true });
+  // Neither: no number at all, nothing to check.
+  assert.deepEqual(chooseNumber(null, null), { number: null, autoNumbered: false });
+  assert.deepEqual(chooseNumber("", ""), { number: null, autoNumbered: false });
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

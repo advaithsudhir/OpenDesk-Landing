@@ -24,6 +24,12 @@ export type RapidJob = {
   caseId: string | null;
   /** The biopsy number the pipeline heard (kept even when it couldn't be stored). */
   heardNumber: string | null;
+  /** The auto number the run proposed for this recording (null = none / off). */
+  autoNumber: string | null;
+  /** True once the case was created with an un-spoken auto number to be checked. */
+  autoNumbered: boolean;
+  /** Short specimen label for the list ("thyroid nodule right lobe"). */
+  specimenLabel: string | null;
   status: RapidStatus;
   /** A short line shown under the case in the session list. */
   note: string | null;
@@ -36,28 +42,44 @@ export type RapidCreateResult = {
   case_id: string;
   /** null when no number could be stored (missing, or a duplicate kept out). */
   biopsy_no: string | null;
-  /** The number the pipeline heard; set on a duplicate so the doctor sees which. */
+  /** The number the pipeline heard / the chosen number; set on a duplicate so the doctor sees which. */
   heard_number: string | null;
   flag: "missing" | "duplicate" | null;
+  /** True when the stored number was an un-spoken auto number, to be checked. */
+  auto_numbered?: boolean;
+  /** Short specimen label for the list. */
+  specimen_label?: string | null;
 };
 
 /**
  * Turns a create result into the status + note shown in the session list.
- * A missing or duplicate number needs the doctor's attention before review;
- * the case still exists and is never merged with any other.
+ * A missing or duplicate number needs the doctor's attention before review; an
+ * auto-numbered case is ready to review but carries a "check" note until the
+ * doctor confirms the number. The case always exists and is never merged.
  */
-export function rapidOutcome(r: RapidCreateResult): { status: RapidStatus; note: string | null; heardNumber: string | null } {
+export function rapidOutcome(r: RapidCreateResult): {
+  status: RapidStatus;
+  note: string | null;
+  heardNumber: string | null;
+  autoNumbered: boolean;
+} {
   if (r.flag === "missing") {
-    return { status: "attention", note: "Number missing – add it before review", heardNumber: null };
+    return { status: "attention", note: "Number missing – add it before review", heardNumber: null, autoNumbered: false };
   }
   if (r.flag === "duplicate") {
     return {
       status: "attention",
       note: r.heard_number ? `Heard ${r.heard_number} – already used by another case` : "Duplicate number – check it before review",
       heardNumber: r.heard_number,
+      autoNumbered: false,
     };
   }
-  return { status: "ready", note: null, heardNumber: r.biopsy_no };
+  return {
+    status: "ready",
+    note: r.auto_numbered ? "Auto-numbered – check" : null,
+    heardNumber: r.biopsy_no,
+    autoNumbered: !!r.auto_numbered,
+  };
 }
 
 /** How the session list summarises the whole run. */

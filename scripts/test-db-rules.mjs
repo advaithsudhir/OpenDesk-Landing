@@ -346,6 +346,42 @@ await test("a case may have no number; many coexist; each keeps its own text; bl
   assert.ok(await refused(id.docA, "update public.cases set biopsy_no = 'B9001/26' where id = $1", [b]), "a duplicate number is rejected");
 });
 
+console.log("Auto-numbering (back-to-back runs)");
+await test("an auto number is stored and flagged to check; a clash is refused; confirming and approving clear the flag", async () => {
+  const sec = (key, text) => ({
+    section_key: key, expected_text: "", text, raw_transcript: text, check_source: text,
+    suggestions: [], auto_changes: [], ai_flags: [], check_issues: [], needs_review: false,
+  });
+  const mkAuto = (no, auto) =>
+    as(id.docA, "select public.create_rapid_case_from_dictation($1, $2, $3, $4, $5::jsonb, '[]'::jsonb, 'histopathology', $6) as id", [
+      id.labA, no, null, null, JSON.stringify([sec("clinical_details", "Auto case."), sec("diagnosis", "Benign.")]), auto,
+    ]);
+  // 1. A stored auto number is kept AND marked for the doctor to check.
+  const c1 = (await mkAuto("B7001/26", true))[0].id;
+  assert.deepEqual((await db.query("select biopsy_no, auto_numbered from public.cases where id = $1", [c1])).rows[0],
+    { biopsy_no: "B7001/26", auto_numbered: true });
+  // 2. The "check" flag only sticks when a number was actually stored.
+  const c2 = (await mkAuto(null, true))[0].id;
+  assert.equal((await db.query("select auto_numbered from public.cases where id = $1", [c2])).rows[0].auto_numbered, false,
+    "no number stored -> nothing to check");
+  // 3. A clashing auto number hits the unique constraint (the server then re-creates
+  //    the case un-numbered — it never overwrites the existing one).
+  assert.ok(await refused(id.docA, "select public.create_rapid_case_from_dictation($1, $2, $3, $4, $5::jsonb, '[]'::jsonb, 'histopathology', $6)", [
+    id.labA, "B7001/26", null, null, JSON.stringify([sec("clinical_details", "Clash."), sec("diagnosis", "x.")]), true,
+  ]), "a duplicate auto number is rejected, never merged");
+  // 4. Confirming (the case page) clears the flag without changing the number.
+  await as(id.docA, "update public.cases set auto_numbered = false where id = $1", [c1]);
+  assert.deepEqual((await db.query("select biopsy_no, auto_numbered from public.cases where id = $1", [c1])).rows[0],
+    { biopsy_no: "B7001/26", auto_numbered: false }, "confirm clears the mark, keeps the number");
+  // 5. Approving (or marking done) also confirms the number. Fill the seeded
+  //    empty sections first so the case is ready to approve.
+  await as(id.docA, "update public.cases set auto_numbered = true where id = $1", [c1]);
+  await as(id.docA, "update public.case_sections set text = 'Normal.' where case_id = $1 and btrim(text) = ''", [c1]);
+  await as(id.docA, "select public.approve_case($1, 'excision biopsy', 'digit', '{\"diagnosis\":\"Benign.\"}'::jsonb, '[]'::jsonb)", [c1]);
+  assert.equal((await db.query("select auto_numbered from public.cases where id = $1", [c1])).rows[0].auto_numbered, false,
+    "approve confirms the number");
+});
+
 console.log("Invites, welcome and deactivated members");
 const invitee = "aaaaaaaa-0000-0000-0000-0000000000f1";
 await db.exec(`
